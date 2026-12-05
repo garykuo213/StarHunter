@@ -1,0 +1,1768 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>三個小孩的習慣養成器（雲端同步版）</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <style>
+    body {
+      font-family: "Inter", "Noto Sans TC", system-ui, -apple-system, sans-serif;
+    }
+    button {
+      -webkit-tap-highlight-color: transparent;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-amber-50 text-slate-800 py-6 px-4">
+  <div class="max-w-3xl mx-auto">
+    <!-- 頂部導覽列 -->
+    <header class="flex flex-wrap items-center justify-between gap-3 mb-6">
+      <div class="flex items-center gap-2.5">
+        <button
+          id="nav-home-btn"
+          type="button"
+          class="px-3.5 py-2 text-sm font-semibold rounded-xl border transition cursor-pointer"
+        >
+          🏠 首頁
+        </button>
+        <button
+          id="nav-parent-btn"
+          type="button"
+          class="relative px-3.5 py-2 text-sm font-semibold rounded-xl border transition cursor-pointer flex items-center gap-1.5"
+        >
+          <span>🛡️ 家長控制</span>
+          <span
+            id="pending-badge"
+            class="hidden px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-rose-500 text-white leading-none"
+          >
+            0
+          </span>
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <span
+          id="sync-status-pill"
+          class="px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-500"
+        >
+          💾 本機模式
+        </span>
+        <button
+          id="sound-btn"
+          type="button"
+          class="px-3.5 py-2 text-sm font-medium bg-white border border-slate-300 rounded-xl shadow-sm hover:bg-slate-100 active:scale-95 transition cursor-pointer"
+        >
+          🔊 音效開
+        </button>
+      </div>
+    </header>
+
+    <!-- 提示訊息條 -->
+    <div
+      id="toast-banner"
+      class="hidden mb-5 px-4 py-2.5 rounded-xl bg-amber-100 border border-amber-300 text-amber-900 text-sm font-medium text-center transition"
+      role="status"
+      aria-live="polite"
+    ></div>
+
+    <!-- 主內容區 -->
+    <main id="app-view"></main>
+
+    <!-- 小孩模式下的家長解鎖入口 -->
+    <footer id="kid-mode-footer" class="hidden mt-8 text-center">
+      <button
+        id="unlock-parent-btn"
+        type="button"
+        class="text-xs text-slate-400 hover:text-slate-600 px-3 py-1.5 rounded-lg transition cursor-pointer"
+      >
+        🔒 目前為小孩模式（點此輸入密碼切換家長模式）
+      </button>
+    </footer>
+  </div>
+
+  <!-- 家長密碼驗證彈窗 -->
+  <div
+    id="pin-modal"
+    class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
+  >
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 p-6 w-full max-w-xs">
+      <h2 class="text-lg font-bold text-slate-900 mb-1">🛡️ 輸入家長密碼</h2>
+      <p class="text-xs text-slate-500 mb-4">請輸入 4 位數密碼以切換回「家長模式」（預設為 1234）</p>
+      <form id="pin-form" class="flex flex-col gap-3">
+        <input
+          id="pin-input"
+          type="password"
+          inputmode="numeric"
+          maxlength="8"
+          placeholder="輸入密碼"
+          class="w-full px-3.5 py-2.5 text-center text-lg tracking-widest font-bold bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-amber-400"
+        />
+        <p id="pin-error" class="hidden text-xs text-rose-600 text-center font-medium">密碼不正確，請再試一次</p>
+        <div class="flex items-center gap-2">
+          <button
+            id="pin-cancel-btn"
+            type="button"
+            class="flex-1 py-2 text-sm font-medium bg-slate-100 text-slate-700 rounded-xl hover:bg-slate-200 cursor-pointer"
+          >
+            取消
+          </button>
+          <button
+            type="submit"
+            class="flex-1 py-2 text-sm font-semibold bg-slate-800 text-white rounded-xl hover:bg-slate-900 cursor-pointer"
+          >
+            確認解鎖
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "kids_habit_tracker_state_v2";
+    const DEVICE_CONFIG_KEY = "kids_habit_tracker_device_v1";
+
+    const AVATAR_OPTIONS = [
+      "🦁", "🐰", "🐼", "🦊",
+      "🐻", "🐸", "🦄", "🦖",
+      "🐶", "🐱", "🐧", "🦉"
+    ];
+
+    const WEEKDAYS = [
+      { day: 1, short: "週一" },
+      { day: 2, short: "週二" },
+      { day: 3, short: "週三" },
+      { day: 4, short: "週四" },
+      { day: 5, short: "週五" },
+      { day: 6, short: "週六" },
+      { day: 0, short: "週日" }
+    ];
+
+    const DEFAULT_KIDS = [
+      {
+        id: "kid-1",
+        name: "大寶",
+        avatar: "🦁",
+        accent: "bg-sky-100 text-sky-800 border-sky-200",
+        barColor: "bg-sky-500",
+        stars: 0,
+        streak: 0,
+        bonusAwardedToday: false,
+        habits: [
+          { id: "h1", label: "早晚刷牙", baseStars: 1, scheduleType: "all", deadline: "21:00", weeklyDeadlines: {}, status: "todo" },
+          { id: "h2", label: "自己收書包", baseStars: 1, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
+          { id: "h3", label: "閱讀 15 分鐘", baseStars: 2, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" }
+        ]
+      },
+      {
+        id: "kid-2",
+        name: "二寶",
+        avatar: "🐰",
+        accent: "bg-rose-100 text-rose-800 border-rose-200",
+        barColor: "bg-rose-500",
+        stars: 0,
+        streak: 0,
+        bonusAwardedToday: false,
+        habits: [
+          { id: "h4", label: "早晚刷牙", baseStars: 1, scheduleType: "all", deadline: "21:00", weeklyDeadlines: {}, status: "todo" },
+          { id: "h5", label: "收拾玩具", baseStars: 1, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
+          { id: "h6", label: "多喝水", baseStars: 1, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" }
+        ]
+      },
+      {
+        id: "kid-3",
+        name: "小寶",
+        avatar: "🐼",
+        accent: "bg-emerald-100 text-emerald-800 border-emerald-200",
+        barColor: "bg-emerald-500",
+        stars: 0,
+        streak: 0,
+        bonusAwardedToday: false,
+        habits: [
+          { id: "h7", label: "飯前洗手", baseStars: 1, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
+          { id: "h8", label: "乖乖吃青菜", baseStars: 2, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
+          { id: "h9", label: "準時睡覺", baseStars: 1, scheduleType: "all", deadline: "21:30", weeklyDeadlines: {}, status: "todo" }
+        ]
+      }
+    ];
+
+    const DEFAULT_REWARDS = [
+      { id: "r1", title: "看 15 分鐘卡通", cost: 5, icon: "🎬" },
+      { id: "r2", title: "選一個小點心", cost: 8, icon: "🍨" },
+      { id: "r3", title: "決定今天晚餐菜色", cost: 12, icon: "🍽️" }
+    ];
+
+    // 1. 本機設定（裝置模式與 Firebase 設定）
+    function loadDeviceConfig() {
+      let urlMode = null;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("mode") === "kid" || params.get("mode") === "parent") {
+          urlMode = params.get("mode");
+        }
+      } catch (err) {
+        // 忽略 URL 解析錯誤
+      }
+
+      try {
+        const raw = localStorage.getItem(DEVICE_CONFIG_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return {
+            deviceMode: urlMode || (parsed.deviceMode === "kid" ? "kid" : "parent"),
+            familyCode: typeof parsed.familyCode === "string" && parsed.familyCode.trim()
+              ? parsed.familyCode.trim()
+              : "my-family",
+            firebaseConfig: parsed.firebaseConfig || null
+          };
+        }
+      } catch (err) {
+        // 忽略本地讀取錯誤
+      }
+      return {
+        deviceMode: urlMode || "parent",
+        familyCode: "my-family",
+        firebaseConfig: null
+      };
+    }
+
+    function saveDeviceConfig() {
+      try {
+        localStorage.setItem(DEVICE_CONFIG_KEY, JSON.stringify(deviceConfig));
+      } catch (err) {
+        // 忽略本地寫入錯誤
+      }
+    }
+
+    function normalizeState(parsed) {
+      const migratedKids = Array.isArray(parsed.kids) && parsed.kids.length === 3
+        ? parsed.kids.map((k) => ({
+            ...k,
+            stars: typeof k.stars === "number" ? k.stars : 0,
+            streak: typeof k.streak === "number" ? k.streak : 0,
+            bonusAwardedToday: Boolean(k.bonusAwardedToday),
+            habits: Array.isArray(k.habits)
+              ? k.habits.map((h) => ({
+                  id: h.id,
+                  label: h.label,
+                  baseStars: typeof h.baseStars === "number" ? h.baseStars : 1,
+                  scheduleType: h.scheduleType === "weekly" ? "weekly" : "all",
+                  deadline: typeof h.deadline === "string" ? h.deadline : "",
+                  weeklyDeadlines:
+                    h.weeklyDeadlines && typeof h.weeklyDeadlines === "object"
+                      ? h.weeklyDeadlines
+                      : {},
+                  status: h.status || (h.done ? "approved" : "todo"),
+                  completedTimeLabel: h.completedTimeLabel || null,
+                  pendingStars: typeof h.pendingStars === "number" ? h.pendingStars : null,
+                  pendingNote: h.pendingNote || ""
+                }))
+              : []
+          }))
+        : JSON.parse(JSON.stringify(DEFAULT_KIDS));
+
+      return {
+        kids: migratedKids,
+        nextHabitId: typeof parsed.nextHabitId === "number" ? parsed.nextHabitId : 10,
+        rewards: Array.isArray(parsed.rewards)
+          ? parsed.rewards
+          : JSON.parse(JSON.stringify(DEFAULT_REWARDS)),
+        nextRewardId: typeof parsed.nextRewardId === "number" ? parsed.nextRewardId : 4,
+        redemptions: Array.isArray(parsed.redemptions) ? parsed.redemptions : [],
+        soundEnabled: typeof parsed.soundEnabled === "boolean" ? parsed.soundEnabled : true,
+        parentPin: typeof parsed.parentPin === "string" && parsed.parentPin ? parsed.parentPin : "1234"
+      };
+    }
+
+    function loadLocalState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          return normalizeState(JSON.parse(raw));
+        }
+      } catch (err) {
+        // 忽略本地讀取錯誤
+      }
+      return normalizeState({});
+    }
+
+    const deviceConfig = loadDeviceConfig();
+    let appState = loadLocalState();
+
+    // 雲端同步狀態
+    let cloudDb = null;
+    let cloudUnsubscribe = null;
+    let cloudStatus = "local"; // "local" | "connecting" | "connected" | "error"
+    let cloudErrorMsg = "";
+
+    function saveLocalOnly() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+      } catch (err) {
+        // 忽略本地寫入錯誤
+      }
+    }
+
+    function saveState() {
+      saveLocalOnly();
+      if (cloudDb && cloudStatus === "connected") {
+        cloudDb
+          .collection("habitFamilies")
+          .doc(deviceConfig.familyCode)
+          .set({
+            ...appState,
+            updatedAt: Date.now()
+          })
+          .catch(() => {
+            cloudStatus = "error";
+            cloudErrorMsg = "雲端寫入失敗，請檢查網路或 Firestore 權限規則";
+            updateHeader();
+          });
+      }
+    }
+
+    // 安全解析家長貼上的 Firebase 設定（支援 JSON 或 JS 物件格式）
+    function parseFirebaseConfigInput(rawText) {
+      const keys = ["apiKey", "authDomain", "projectId", "storageBucket", "messagingSenderId", "appId"];
+      const extracted = {};
+      keys.forEach((key) => {
+        const regex = new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`);
+        const match = rawText.match(regex);
+        if (match && match[1]) {
+          extracted[key] = match[1].trim();
+        }
+      });
+      if (!extracted.apiKey || !extracted.projectId) {
+        return null;
+      }
+      return extracted;
+    }
+
+    function connectToCloud(configObj, pushLocalIfEmpty = false) {
+      if (typeof firebase === "undefined" || !firebase.firestore) {
+        cloudStatus = "error";
+        cloudErrorMsg = "無法載入 Firebase SDK（可能處於離線狀態）";
+        updateHeader();
+        return;
+      }
+
+      if (cloudUnsubscribe) {
+        cloudUnsubscribe();
+        cloudUnsubscribe = null;
+      }
+
+      cloudStatus = "connecting";
+      cloudErrorMsg = "";
+      updateHeader();
+
+      try {
+        const appName = `habit-app-${configObj.projectId}`;
+        const existingApp = firebase.apps.find((a) => a.name === appName);
+        const fbApp = existingApp || firebase.initializeApp(configObj, appName);
+        cloudDb = fbApp.firestore();
+
+        const docRef = cloudDb.collection("habitFamilies").doc(deviceConfig.familyCode);
+
+        cloudUnsubscribe = docRef.onSnapshot(
+          (snapshot) => {
+            cloudStatus = "connected";
+            cloudErrorMsg = "";
+            if (snapshot.exists) {
+              const cloudData = snapshot.data();
+              appState = normalizeState(cloudData);
+              saveLocalOnly();
+              render();
+            } else if (pushLocalIfEmpty) {
+              docRef.set({
+                ...appState,
+                updatedAt: Date.now()
+              });
+            }
+            updateHeader();
+          },
+          (err) => {
+            cloudStatus = "error";
+            cloudErrorMsg = err?.message || "連線失敗，請確認 Firestore 權限規則";
+            updateHeader();
+            if (currentView === "parent") renderParentPage();
+          }
+        );
+      } catch (err) {
+        cloudStatus = "error";
+        cloudErrorMsg = err?.message || "Firebase 初始化失敗";
+        updateHeader();
+      }
+    }
+
+    function disconnectCloud() {
+      if (cloudUnsubscribe) {
+        cloudUnsubscribe();
+        cloudUnsubscribe = null;
+      }
+      cloudDb = null;
+      cloudStatus = "local";
+      cloudErrorMsg = "";
+      deviceConfig.firebaseConfig = null;
+      saveDeviceConfig();
+      render();
+    }
+
+    // 頁面狀態
+    let currentView = "home";
+    let activeKidId = appState.kids[0].id;
+    let parentSelectedKidId = appState.kids[0].id;
+    let selectedShopKidId = appState.kids[0].id;
+    let editingKidId = null;
+    let pickingAvatarKidId = null;
+    let newHabitScheduleType = "all";
+    let toastTimer = null;
+    let audioCtx = null;
+
+    const appView = document.getElementById("app-view");
+    const navHomeBtn = document.getElementById("nav-home-btn");
+    const navParentBtn = document.getElementById("nav-parent-btn");
+    const pendingBadge = document.getElementById("pending-badge");
+    const syncStatusPill = document.getElementById("sync-status-pill");
+    const soundBtn = document.getElementById("sound-btn");
+    const toastBanner = document.getElementById("toast-banner");
+    const kidModeFooter = document.getElementById("kid-mode-footer");
+    const unlockParentBtn = document.getElementById("unlock-parent-btn");
+    const pinModal = document.getElementById("pin-modal");
+    const pinForm = document.getElementById("pin-form");
+    const pinInput = document.getElementById("pin-input");
+    const pinError = document.getElementById("pin-error");
+    const pinCancelBtn = document.getElementById("pin-cancel-btn");
+
+    function playTone(frequencies, duration = 0.12) {
+      if (!appState.soundEnabled) return;
+      try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return;
+        if (!audioCtx) audioCtx = new AudioContextClass();
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        frequencies.forEach((freq, idx) => {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          const startTime = audioCtx.currentTime + idx * 0.08;
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, startTime);
+          gain.gain.setValueAtTime(0.12, startTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(startTime);
+          osc.stop(startTime + duration);
+        });
+      } catch (err) {
+        // 忽略音效限制
+      }
+    }
+
+    function fireConfetti() {
+      if (typeof confetti === "function") {
+        confetti({ particleCount: 65, spread: 70, origin: { y: 0.65 } });
+      }
+    }
+
+    function showToast(message) {
+      toastBanner.textContent = message;
+      toastBanner.classList.remove("hidden");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastBanner.classList.add("hidden");
+      }, 3500);
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    function formatTime12h(hour, minute) {
+      const mm = String(minute).padStart(2, "0");
+      let period = "上午";
+      if (hour >= 18) {
+        period = "晚上";
+      } else if (hour >= 12) {
+        period = "下午";
+      }
+      const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+      return `${period} ${hour12}:${mm}`;
+    }
+
+    function formatDeadline12h(deadlineStr) {
+      if (!deadlineStr || !deadlineStr.includes(":")) return "";
+      const [hStr, mStr] = deadlineStr.split(":");
+      const h = parseInt(hStr, 10);
+      const m = parseInt(mStr, 10);
+      if (Number.isNaN(h) || Number.isNaN(m)) return deadlineStr;
+      return formatTime12h(h, m);
+    }
+
+    function getTodayDeadline(habit, now = new Date()) {
+      if (habit.scheduleType === "weekly" && habit.weeklyDeadlines) {
+        return habit.weeklyDeadlines[String(now.getDay())] || "";
+      }
+      return habit.deadline || "";
+    }
+
+    function calculateHabitStars(habit, now = new Date()) {
+      const base = typeof habit.baseStars === "number" ? habit.baseStars : 1;
+      const timeLabel = formatTime12h(now.getHours(), now.getMinutes());
+      const todayDeadline = getTodayDeadline(habit, now);
+
+      if (!todayDeadline) {
+        return { stars: base, timeLabel, note: `可得 ${base}⭐` };
+      }
+
+      const [targetHourStr, targetMinStr] = todayDeadline.split(":");
+      const targetHour = parseInt(targetHourStr, 10);
+      const targetMin = parseInt(targetMinStr, 10);
+      if (Number.isNaN(targetHour) || Number.isNaN(targetMin)) {
+        return { stars: base, timeLabel, note: `可得 ${base}⭐` };
+      }
+
+      const deadline12h = formatTime12h(targetHour, targetMin);
+      const target = new Date(now);
+      target.setHours(targetHour, targetMin, 0, 0);
+
+      if (now.getTime() > target.getTime()) {
+        return { stars: 0, timeLabel, note: `逾時 (0⭐)` };
+      }
+
+      const earlyMinutes = Math.floor((target.getTime() - now.getTime()) / 60000);
+      if (earlyMinutes > 60) {
+        return { stars: base, timeLabel, note: `非加碼時段 (${base}⭐)` };
+      }
+
+      const bonus = Math.min(10, Math.max(0, earlyMinutes));
+      const total = base + bonus;
+      return {
+        stars: total,
+        timeLabel,
+        note:
+          bonus > 0
+            ? `提前 ${earlyMinutes} 分 (+${bonus}⭐，共 ${total}⭐)`
+            : `準時於 ${deadline12h} 前 (${base}⭐)`
+      };
+    }
+
+    function getPendingNotifications() {
+      const list = [];
+      appState.kids.forEach((kid) => {
+        kid.habits.forEach((habit) => {
+          if (habit.status === "pending") {
+            list.push({ kid, habit });
+          }
+        });
+      });
+      return list;
+    }
+
+    function updateHeader() {
+      const pendingCount = getPendingNotifications().length;
+      if (pendingCount > 0) {
+        pendingBadge.textContent = String(pendingCount);
+        pendingBadge.classList.remove("hidden");
+      } else {
+        pendingBadge.classList.add("hidden");
+      }
+
+      soundBtn.textContent = appState.soundEnabled ? "🔊 音效開" : "🔇 靜音";
+
+      if (cloudStatus === "connected") {
+        syncStatusPill.textContent = "☁️ 雲端已同步";
+        syncStatusPill.className = "px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700";
+      } else if (cloudStatus === "connecting") {
+        syncStatusPill.textContent = "⏳ 雲端連線中";
+        syncStatusPill.className = "px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-amber-50 border border-amber-200 text-amber-700";
+      } else if (cloudStatus === "error") {
+        syncStatusPill.textContent = "⚠️ 雲端連線失敗";
+        syncStatusPill.className = "px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-rose-50 border border-rose-200 text-rose-700";
+      } else {
+        syncStatusPill.textContent = "💾 本機模式";
+        syncStatusPill.className = "px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-500";
+      }
+
+      const isKidDevice = deviceConfig.deviceMode === "kid";
+      if (isKidDevice) {
+        navParentBtn.classList.add("hidden");
+        kidModeFooter.classList.remove("hidden");
+        if (currentView === "parent") {
+          currentView = "home";
+        }
+      } else {
+        navParentBtn.classList.remove("hidden");
+        kidModeFooter.classList.add("hidden");
+      }
+
+      const isKidFlow = currentView === "home" || currentView === "kid" || currentView === "shop";
+      navHomeBtn.className = `px-3.5 py-2 text-sm font-semibold rounded-xl border transition cursor-pointer ${
+        isKidFlow
+          ? "bg-amber-500 text-white border-amber-500 shadow-sm"
+          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+      }`;
+      if (!isKidDevice) {
+        navParentBtn.className = `relative px-3.5 py-2 text-sm font-semibold rounded-xl border transition cursor-pointer flex items-center gap-1.5 ${
+          currentView === "parent"
+            ? "bg-slate-800 text-white border-slate-800 shadow-sm"
+            : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+        }`;
+      }
+    }
+
+    // 2. 第一頁：首頁
+    function renderHomePage() {
+      const kidCards = appState.kids
+        .map((kid) => {
+          const pendingCount = kid.habits.filter((h) => h.status === "pending").length;
+          return `
+            <button
+              type="button"
+              data-kid-id="${kid.id}"
+              class="open-kid-btn bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6 flex flex-col items-center text-center gap-2.5 hover:border-slate-300 hover:shadow-md active:scale-[0.98] focus:outline-none transition cursor-pointer"
+            >
+              <span class="w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center text-3xl sm:text-4xl border ${kid.accent}">
+                ${kid.avatar}
+              </span>
+              <h2 class="text-base sm:text-xl font-bold text-slate-900 truncate max-w-full">
+                ${escapeHtml(kid.name)}
+              </h2>
+              <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-xs sm:text-sm font-bold">
+                ⭐ ${kid.stars}
+              </span>
+              ${
+                pendingCount > 0
+                  ? `<p class="text-[11px] font-medium text-amber-700">⏳ ${pendingCount} 項待確認</p>`
+                  : `<p class="text-[11px] text-slate-400">點我查看習慣 →</p>`
+              }
+            </button>
+          `;
+        })
+        .join("");
+
+      appView.innerHTML = `
+        <div class="mb-6">
+          <h1 class="text-2xl sm:text-3xl font-bold text-slate-900">三個小孩的習慣養成器</h1>
+          <p class="text-sm text-slate-600 mt-1">請點選自己的名字查看今日習慣，或到商店兌換獎勵！</p>
+        </div>
+        <div class="grid grid-cols-3 gap-3 sm:gap-5 mb-6">
+          ${kidCards}
+        </div>
+        <button
+          id="open-shop-btn"
+          type="button"
+          class="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white font-bold text-base shadow-sm hover:from-amber-600 hover:to-orange-600 active:scale-[0.99] transition flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <span>🎁 前往獎勵兌換商店</span>
+        </button>
+      `;
+    }
+
+    // 3. 第二頁：小孩的習慣列表頁
+    function renderKidPage() {
+      const kid = appState.kids.find((k) => k.id === activeKidId) || appState.kids[0];
+      const approvedCount = kid.habits.filter((h) => h.status === "approved").length;
+      const totalCount = kid.habits.length;
+      const percent = totalCount > 0 ? Math.round((approvedCount / totalCount) * 100) : 0;
+      const allApproved = totalCount > 0 && approvedCount === totalCount;
+      const now = new Date();
+
+      const habitRows =
+        kid.habits.length > 0
+          ? kid.habits
+              .map((habit) => {
+                const base = typeof habit.baseStars === "number" ? habit.baseStars : 1;
+                const todayDeadline = getTodayDeadline(habit, now);
+                const deadline12h = formatDeadline12h(todayDeadline);
+                const deadlineBadge = deadline12h
+                  ? `<span class="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">⏰ ${escapeHtml(deadline12h)} 前</span>`
+                  : "";
+
+                if (habit.status === "approved") {
+                  const awarded = typeof habit.pendingStars === "number" ? habit.pendingStars : base;
+                  return `
+                    <div class="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border bg-emerald-50 border-emerald-300 text-emerald-900">
+                      <div class="min-w-0">
+                        <span class="text-base font-semibold line-through opacity-80">${escapeHtml(habit.label)}</span>
+                        <p class="text-xs text-emerald-700 mt-0.5">
+                          ${habit.completedTimeLabel ? `${escapeHtml(habit.completedTimeLabel)} ・ ` : ""}已確認 (+${awarded}⭐)
+                        </p>
+                      </div>
+                      <span class="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center text-lg font-bold shrink-0" aria-label="已確認">
+                        ✓
+                      </span>
+                    </div>
+                  `;
+                }
+                if (habit.status === "pending") {
+                  return `
+                    <button
+                      type="button"
+                      data-kid-id="${kid.id}"
+                      data-habit-id="${habit.id}"
+                      class="kid-habit-btn w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border bg-amber-50 border-amber-300 text-amber-900 focus:outline-none transition text-left cursor-pointer"
+                    >
+                      <div class="min-w-0">
+                        <span class="text-base font-semibold">${escapeHtml(habit.label)}</span>
+                        <p class="text-xs text-amber-800 mt-0.5">
+                          ⏳ 待確認・${escapeHtml(habit.pendingNote || "")}
+                        </p>
+                      </div>
+                      <span class="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center text-lg font-bold shrink-0" aria-label="已勾選等待確認">
+                        ✓
+                      </span>
+                    </button>
+                  `;
+                }
+                return `
+                  <button
+                    type="button"
+                    data-kid-id="${kid.id}"
+                    data-habit-id="${habit.id}"
+                    class="kid-habit-btn w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border bg-white border-slate-200 text-slate-800 focus:outline-none transition text-left cursor-pointer"
+                  >
+                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                      <span class="text-base font-semibold">${escapeHtml(habit.label)}</span>
+                      <span class="text-xs font-bold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full">⭐ ${base}</span>
+                      ${deadlineBadge}
+                    </div>
+                    <span class="w-8 h-8 rounded-xl border-2 border-slate-300 bg-white shrink-0" aria-label="尚未勾選"></span>
+                  </button>
+                `;
+              })
+              .join("")
+          : `<p class="text-sm text-slate-400 text-center py-8 bg-white rounded-2xl border border-slate-200">目前還沒有習慣項目，請爸爸媽媽到「家長控制」新增喔！</p>`;
+
+      appView.innerHTML = `
+        <div class="mb-5">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <span class="w-14 h-14 rounded-full flex items-center justify-center text-3xl border shrink-0 ${kid.accent}">
+                ${kid.avatar}
+              </span>
+              <div class="min-w-0">
+                <h1 class="text-2xl font-bold text-slate-900 truncate">${escapeHtml(kid.name)} 的習慣列表</h1>
+                <p class="text-xs text-slate-500 mt-0.5">
+                  已確認完成 ${approvedCount} / ${totalCount} ${allApproved ? "🎉 今日全達成！" : ""}
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-col items-end gap-1 shrink-0">
+              <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-sm font-bold">
+                ⭐ ${kid.stars}
+              </span>
+              <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-orange-800 text-xs font-semibold">
+                🔥 ${kid.streak} 天
+              </span>
+            </div>
+          </div>
+
+          <div class="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden mt-3">
+            <div class="h-full ${kid.barColor} transition-all duration-300" style="width: ${percent}%"></div>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-3">
+          ${habitRows}
+        </div>
+      `;
+    }
+
+    // 4. 獎勵兌換商店頁
+    function renderShopPage() {
+      const shopKid = appState.kids.find((k) => k.id === selectedShopKidId) || appState.kids[0];
+
+      const shopKidTabs = appState.kids
+        .map((kid) => {
+          const active = kid.id === shopKid.id;
+          return `
+            <button
+              type="button"
+              data-kid-id="${kid.id}"
+              class="shop-kid-btn px-2 py-2.5 rounded-xl border transition cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                active
+                  ? "bg-amber-500 text-white border-amber-500 shadow-sm"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+              }"
+            >
+              <div class="flex items-center gap-1 min-w-0 max-w-full">
+                <span class="text-base leading-none shrink-0">${kid.avatar}</span>
+                <span class="text-sm font-bold truncate">${escapeHtml(kid.name)}</span>
+              </div>
+              <span class="text-xs font-bold px-2 py-0.5 rounded-full ${
+                active ? "bg-amber-600 text-amber-50" : "bg-amber-100 text-amber-900"
+              }">⭐ ${kid.stars}</span>
+            </button>
+          `;
+        })
+        .join("");
+
+      const rewardCards =
+        appState.rewards.length > 0
+          ? appState.rewards
+              .map((reward) => {
+                const canAfford = shopKid.stars >= reward.cost;
+                const missing = reward.cost - shopKid.stars;
+                return `
+                  <div class="flex flex-col justify-between gap-3 p-4 rounded-2xl border border-slate-200 bg-white shadow-sm">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <span class="text-3xl leading-none shrink-0">${reward.icon || "🎁"}</span>
+                      <div class="min-w-0">
+                        <h3 class="text-base font-bold text-slate-900 truncate">${escapeHtml(reward.title)}</h3>
+                        <p class="text-xs font-semibold text-amber-700 mt-0.5">需要 ⭐ ${reward.cost} 顆星</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-reward-id="${reward.id}"
+                      ${canAfford ? "" : "disabled"}
+                      class="redeem-btn w-full py-2.5 px-3 rounded-xl text-sm font-semibold transition ${
+                        canAfford
+                          ? "bg-emerald-500 text-white hover:bg-emerald-600 active:scale-95 cursor-pointer"
+                          : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                      }"
+                    >
+                      ${canAfford ? `幫 ${escapeHtml(shopKid.name)} 兌換` : `還差 ${missing} 顆星`}
+                    </button>
+                  </div>
+                `;
+              })
+              .join("")
+          : `<p class="text-sm text-slate-400 col-span-full text-center py-8 bg-white rounded-2xl border border-slate-200">目前還沒有獎品，請爸爸媽媽到「家長控制」新增喔！</p>`;
+
+      const recentList =
+        appState.redemptions.length > 0
+          ? `
+            <div class="mt-6 bg-white rounded-2xl border border-slate-200 p-4">
+              <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2.5">最近兌換紀錄</h2>
+              <ul class="flex flex-wrap gap-2">
+                ${appState.redemptions
+                  .slice(0, 6)
+                  .map(
+                    (item) => `
+                      <li class="text-xs bg-emerald-50 text-emerald-900 border border-emerald-200 px-3 py-1 rounded-full">
+                        ${item.avatar} ${escapeHtml(item.kidName)} 兌換了「${escapeHtml(item.rewardTitle)}」（-${item.cost} ⭐）
+                      </li>
+                    `
+                  )
+                  .join("")}
+              </ul>
+            </div>
+          `
+          : "";
+
+      appView.innerHTML = `
+        <div class="mb-5">
+          <div class="mb-4">
+            <h1 class="text-2xl font-bold text-slate-900">🎁 獎勵兌換商店</h1>
+            <p class="text-sm text-slate-600 mt-0.5">選擇要兌換的小孩，用集到的星星換獎品！</p>
+          </div>
+          <div class="grid grid-cols-3 gap-2.5">
+            ${shopKidTabs}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          ${rewardCards}
+        </div>
+
+        ${recentList}
+      `;
+    }
+
+    // 5. 家長控制頁面（新增「雲端同步與裝置模式設定」）
+    function renderParentPage() {
+      const pendingList = getPendingNotifications();
+      const selectedKid = appState.kids.find((k) => k.id === parentSelectedKidId) || appState.kids[0];
+
+      const notificationSection =
+        pendingList.length > 0
+          ? pendingList
+              .map(({ kid, habit }) => {
+                const estStars =
+                  typeof habit.pendingStars === "number"
+                    ? habit.pendingStars
+                    : typeof habit.baseStars === "number"
+                      ? habit.baseStars
+                      : 1;
+                return `
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <span class="text-2xl leading-none shrink-0">${kid.avatar}</span>
+                      <div class="min-w-0">
+                        <p class="text-sm font-bold text-slate-900">
+                          ${escapeHtml(kid.name)} 於 ${escapeHtml(habit.completedTimeLabel || "剛才")} 回報「${escapeHtml(habit.label)}」
+                        </p>
+                        <p class="text-xs text-amber-800">
+                          ${escapeHtml(habit.pendingNote || `可得 ${estStars}⭐`)}
+                        </p>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        data-kid-id="${kid.id}"
+                        data-habit-id="${habit.id}"
+                        class="approve-btn px-3 py-1.5 text-xs font-semibold bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 active:scale-95 transition cursor-pointer"
+                      >
+                        ✅ 確認做到 (+${estStars}⭐)
+                      </button>
+                      <button
+                        type="button"
+                        data-kid-id="${kid.id}"
+                        data-habit-id="${habit.id}"
+                        class="reject-btn px-3 py-1.5 text-xs font-semibold bg-white text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+                      >
+                        ↩️ 退回
+                      </button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")
+          : `<p class="text-sm text-slate-400 text-center py-4">目前沒有待確認的通知，孩子打勾後會出現在這裡！</p>`;
+
+      const manageKidTabs = appState.kids
+        .map((kid) => {
+          const active = kid.id === selectedKid.id;
+          return `
+            <button
+              type="button"
+              data-kid-id="${kid.id}"
+              class="parent-kid-tab px-3 py-1.5 rounded-xl text-sm font-medium border transition cursor-pointer flex items-center gap-1.5 ${
+                active
+                  ? "bg-slate-800 text-white border-slate-800"
+                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+              }"
+            >
+              <span>${kid.avatar}</span>
+              <span>${escapeHtml(kid.name)}</span>
+            </button>
+          `;
+        })
+        .join("");
+
+      const isEditingName = editingKidId === selectedKid.id;
+      const isPickingAvatar = pickingAvatarKidId === selectedKid.id;
+
+      const nameBlock = isEditingName
+        ? `
+          <form class="edit-name-form flex items-center gap-1.5" data-kid-id="${selectedKid.id}">
+            <input
+              type="text"
+              name="kidName"
+              value="${escapeHtml(selectedKid.name)}"
+              maxlength="12"
+              aria-label="修改小孩名字"
+              class="w-28 px-2.5 py-1 text-sm font-bold text-slate-900 bg-white border border-amber-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-300"
+            />
+            <button type="submit" class="px-2.5 py-1 text-xs font-medium bg-amber-500 text-white rounded-lg hover:bg-amber-600 cursor-pointer">
+              儲存
+            </button>
+          </form>
+        `
+        : `
+          <div class="flex items-center gap-1.5">
+            <span class="text-base font-bold text-slate-900">${escapeHtml(selectedKid.name)}</span>
+            <button
+              type="button"
+              data-kid-id="${selectedKid.id}"
+              class="edit-name-btn text-xs text-slate-400 hover:text-slate-700 px-1.5 py-0.5 rounded cursor-pointer"
+              title="修改名字"
+            >
+              ✏️ 改名
+            </button>
+          </div>
+        `;
+
+      const avatarPicker = isPickingAvatar
+        ? `
+          <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 mt-3">
+            <p class="text-xs font-medium text-amber-900 mb-2">選擇 ${escapeHtml(selectedKid.name)} 的新頭像：</p>
+            <div class="grid grid-cols-6 sm:grid-cols-12 gap-1.5">
+              ${AVATAR_OPTIONS.map(
+                (emoji) => `
+                  <button
+                    type="button"
+                    data-kid-id="${selectedKid.id}"
+                    data-avatar="${emoji}"
+                    class="avatar-option-btn h-9 rounded-lg flex items-center justify-center text-xl transition cursor-pointer ${
+                      selectedKid.avatar === emoji
+                        ? "bg-amber-400 ring-2 ring-amber-500"
+                        : "bg-white hover:bg-amber-100 border border-amber-100"
+                    }"
+                  >
+                    ${emoji}
+                  </button>
+                `
+              ).join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+      const manageHabits =
+        selectedKid.habits.length > 0
+          ? selectedKid.habits
+              .map((habit) => {
+                const base = typeof habit.baseStars === "number" ? habit.baseStars : 1;
+                let scheduleBadge = "";
+                if (habit.scheduleType === "weekly" && habit.weeklyDeadlines) {
+                  const summary = WEEKDAYS.filter((w) => habit.weeklyDeadlines[String(w.day)])
+                    .map((w) => `${w.short} ${habit.weeklyDeadlines[String(w.day)]}`)
+                    .join("、");
+                  if (summary) {
+                    scheduleBadge = `<span class="text-xs text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">⏰ ${escapeHtml(summary)}</span>`;
+                  }
+                } else if (habit.deadline) {
+                  const d12 = formatDeadline12h(habit.deadline);
+                  scheduleBadge = `<span class="text-xs text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">⏰ 每天 ${escapeHtml(d12)} 前（${escapeHtml(habit.deadline)}）</span>`;
+                }
+
+                return `
+                  <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                      <span class="text-sm font-medium text-slate-800">${escapeHtml(habit.label)}</span>
+                      <span class="text-xs font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">⭐ ${base}</span>
+                      ${scheduleBadge}
+                    </div>
+                    <button
+                      type="button"
+                      data-kid-id="${selectedKid.id}"
+                      data-habit-id="${habit.id}"
+                      class="delete-habit-btn text-xs font-medium text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg transition shrink-0 cursor-pointer"
+                    >
+                      刪除
+                    </button>
+                  </div>
+                `;
+              })
+              .join("")
+          : `<p class="text-xs text-slate-400 text-center py-3">這位小孩目前沒有習慣，在下方新增一個吧！</p>`;
+
+      const scheduleInputs =
+        newHabitScheduleType === "all"
+          ? `
+            <label class="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+              <span>每天目標時間（選填）</span>
+              <input
+                type="time"
+                name="habitDeadline"
+                aria-label="每天目標時間"
+                class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+              />
+            </label>
+          `
+          : `
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              ${WEEKDAYS.map(
+                (w) => `
+                  <label class="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700">
+                    <span class="font-semibold shrink-0">${w.short}</span>
+                    <input
+                      type="time"
+                      name="weekday_${w.day}"
+                      aria-label="${w.short}目標時間"
+                      class="text-xs font-medium text-slate-900 bg-transparent focus:outline-none"
+                    />
+                  </label>
+                `
+              ).join("")}
+            </div>
+          `;
+
+      const manageRewards =
+        appState.rewards.length > 0
+          ? appState.rewards
+              .map(
+                (reward) => `
+                  <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="text-lg leading-none">${reward.icon || "🎁"}</span>
+                      <span class="text-sm font-medium text-slate-800 truncate">${escapeHtml(reward.title)}</span>
+                      <span class="text-xs font-bold text-amber-700 shrink-0">⭐ ${reward.cost}</span>
+                    </div>
+                    <button
+                      type="button"
+                      data-reward-id="${reward.id}"
+                      class="delete-reward-btn text-xs font-medium text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg transition shrink-0 cursor-pointer"
+                    >
+                      刪除
+                    </button>
+                  </div>
+                `
+              )
+              .join("")
+          : `<p class="text-xs text-slate-400 text-center py-3">目前沒有獎品，在下方新增一個吧！</p>`;
+
+      const savedConfigText = deviceConfig.firebaseConfig
+        ? JSON.stringify(deviceConfig.firebaseConfig, null, 2)
+        : "";
+
+      appView.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+          <div>
+            <h1 class="text-2xl font-bold text-slate-900">🛡️ 家長控制中心</h1>
+            <p class="text-sm text-slate-600 mt-0.5">確認小孩回報的任務、設定習慣與時間、管理商店獎品與雲端同步。</p>
+          </div>
+          <button
+            id="reset-btn"
+            type="button"
+            class="self-start sm:self-auto px-4 py-2 text-sm font-medium bg-white border border-slate-300 rounded-xl shadow-sm hover:bg-slate-100 active:scale-95 transition cursor-pointer"
+          >
+            開啟新的一天（重置今日）
+          </button>
+        </div>
+
+        <div class="flex flex-col gap-6">
+          <!-- 區塊 1：待確認通知 -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-3">🔔 待家長確認通知（${pendingList.length}）</h2>
+            <div class="flex flex-col gap-2.5">
+              ${notificationSection}
+            </div>
+          </section>
+
+          <!-- 區塊 2：小孩資料與習慣項目管理 -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <h2 class="text-base font-bold text-slate-900">📝 管理孩子與習慣項目</h2>
+              <div class="flex flex-wrap gap-2">${manageKidTabs}</div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 mb-4">
+              <div class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3">
+                  <button
+                    type="button"
+                    data-kid-id="${selectedKid.id}"
+                    class="avatar-btn w-11 h-11 rounded-full flex items-center justify-center text-2xl border hover:scale-105 transition cursor-pointer ${selectedKid.accent}"
+                    title="更換頭像"
+                  >
+                    ${selectedKid.avatar}
+                  </button>
+                  <div>
+                    ${nameBlock}
+                    <p class="text-xs text-slate-500">點頭像可更換動物圖案</p>
+                  </div>
+                </div>
+                <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900">⭐ ${selectedKid.stars}</span>
+              </div>
+              ${avatarPicker}
+            </div>
+
+            <div class="flex flex-col gap-2 mb-4">
+              ${manageHabits}
+            </div>
+
+            <form class="add-habit-form flex flex-col gap-3 pt-3 border-t border-slate-100" data-kid-id="${selectedKid.id}">
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  name="habitLabel"
+                  placeholder="為 ${escapeHtml(selectedKid.name)} 新增習慣（例如：刷牙）"
+                  maxlength="24"
+                  class="flex-1 min-w-[180px] px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
+                />
+                <label class="flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+                  <span>基礎</span>
+                  <input
+                    type="number"
+                    name="habitStars"
+                    min="1"
+                    max="99"
+                    value="1"
+                    aria-label="基礎星星數"
+                    class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                  />
+                  <span>⭐</span>
+                </label>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="inline-flex rounded-xl bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    data-schedule-type="all"
+                    class="schedule-type-btn px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                      newHabitScheduleType === "all"
+                        ? "bg-white text-slate-900 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }"
+                  >
+                    全部統一時間
+                  </button>
+                  <button
+                    type="button"
+                    data-schedule-type="weekly"
+                    class="schedule-type-btn px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                      newHabitScheduleType === "weekly"
+                        ? "bg-white text-slate-900 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }"
+                  >
+                    分星期一～日設定
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  class="px-4 py-2 text-sm font-medium bg-amber-500 text-white rounded-xl hover:bg-amber-600 active:scale-95 transition shrink-0 cursor-pointer"
+                >
+                  新增習慣
+                </button>
+              </div>
+
+              ${scheduleInputs}
+
+              <p class="text-[11px] text-slate-400">
+                前 1 小時內完成，每提前 1 分多 +1⭐（最多 +10⭐）；超過時間 0⭐。
+              </p>
+            </form>
+          </section>
+
+          <!-- 區塊 3：商店獎品項目管理 -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-3">🎁 管理商店獎品項目</h2>
+            <div class="flex flex-col gap-2 mb-4">
+              ${manageRewards}
+            </div>
+            <form id="add-reward-form" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-3 border-t border-slate-100">
+              <input
+                type="text"
+                name="rewardTitle"
+                placeholder="新增獎品（例如：去公園玩 30 分鐘）"
+                maxlength="24"
+                class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
+              />
+              <div class="flex items-center gap-2">
+                <input
+                  type="number"
+                  name="rewardCost"
+                  min="1"
+                  max="99"
+                  value="5"
+                  class="w-20 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
+                />
+                <span class="text-xs text-slate-500 shrink-0">顆星</span>
+                <button
+                  type="submit"
+                  class="px-4 py-2 text-sm font-medium bg-amber-500 text-white rounded-xl hover:bg-amber-600 transition shrink-0 cursor-pointer"
+                >
+                  新增獎品
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <!-- 區塊 4：裝置模式與 Firebase 雲端同步 -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-1">☁️ 雲端同步與裝置模式</h2>
+            <p class="text-xs text-slate-500 mb-4">
+              讓小孩的平板設為「小孩模式」，你的手機設為「家長模式」，並透過 Firebase 即時同步資料。
+            </p>
+
+            <!-- 裝置模式切換與密碼 -->
+            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 mb-4 flex flex-col gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p class="text-sm font-bold text-slate-800">這台裝置的模式</p>
+                  <p class="text-xs text-slate-500">切換成「小孩模式」後會隱藏頂部家長控制按鈕</p>
+                </div>
+                <button
+                  id="switch-kid-mode-btn"
+                  type="button"
+                  class="px-3.5 py-2 text-xs font-semibold bg-amber-500 text-white rounded-xl hover:bg-amber-600 transition cursor-pointer"
+                >
+                  切換為小孩模式 🔒
+                </button>
+              </div>
+
+              <form id="change-pin-form" class="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-200">
+                <span class="text-xs font-medium text-slate-600">家長解鎖密碼：</span>
+                <input
+                  type="text"
+                  name="newPin"
+                  value="${escapeHtml(appState.parentPin)}"
+                  maxlength="8"
+                  class="w-24 px-2.5 py-1 text-xs font-bold bg-white border border-slate-300 rounded-lg text-center"
+                />
+                <button
+                  type="submit"
+                  class="px-3 py-1 text-xs font-semibold bg-slate-800 text-white rounded-lg hover:bg-slate-900 cursor-pointer"
+                >
+                  更新密碼
+                </button>
+              </form>
+            </div>
+
+            <!-- Firebase 連線設定 -->
+            <form id="cloud-config-form" class="flex flex-col gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="text-xs font-semibold text-slate-700" for="family-code-input">家庭代碼：</label>
+                <input
+                  id="family-code-input"
+                  name="familyCode"
+                  type="text"
+                  value="${escapeHtml(deviceConfig.familyCode)}"
+                  placeholder="my-family"
+                  class="px-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
+                />
+                <span class="text-[11px] text-slate-400">所有裝置填相同的家庭代碼就會同步</span>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1" for="firebase-config-input">
+                  貼上 Firebase 設定（firebaseConfig）：
+                </label>
+                <textarea
+                  id="firebase-config-input"
+                  name="firebaseConfigText"
+                  rows="5"
+                  placeholder='直接貼上 Firebase 給你的 const firebaseConfig = { apiKey: "...", projectId: "...", ... };'
+                  class="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white"
+                >${escapeHtml(savedConfigText)}</textarea>
+              </div>
+
+              ${
+                cloudErrorMsg
+                  ? `<p class="text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">連線錯誤：${escapeHtml(cloudErrorMsg)}</p>`
+                  : ""
+              }
+
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  class="px-4 py-2 text-sm font-semibold bg-emerald-500 text-white rounded-xl hover:bg-emerald-600 transition cursor-pointer"
+                >
+                  ☁️ 連線並同步雲端
+                </button>
+                ${
+                  deviceConfig.firebaseConfig
+                    ? `
+                      <button
+                        id="disconnect-cloud-btn"
+                        type="button"
+                        class="px-4 py-2 text-sm font-medium bg-white text-slate-600 border border-slate-300 rounded-xl hover:bg-slate-100 transition cursor-pointer"
+                      >
+                        中斷雲端連線
+                      </button>
+                    `
+                    : ""
+                }
+              </div>
+            </form>
+          </section>
+        </div>
+      `;
+
+      if (editingKidId) {
+        const input = appView.querySelector('.edit-name-form input[name="kidName"]');
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      }
+    }
+
+    function render() {
+      updateHeader();
+      if (currentView === "home") {
+        renderHomePage();
+      } else if (currentView === "kid") {
+        renderKidPage();
+      } else if (currentView === "shop") {
+        renderShopPage();
+      } else {
+        renderParentPage();
+      }
+    }
+
+    // 6. 事件監聽
+    navHomeBtn.addEventListener("click", () => {
+      currentView = "home";
+      editingKidId = null;
+      pickingAvatarKidId = null;
+      render();
+    });
+
+    navParentBtn.addEventListener("click", () => {
+      if (deviceConfig.deviceMode === "kid") return;
+      currentView = "parent";
+      editingKidId = null;
+      pickingAvatarKidId = null;
+      render();
+    });
+
+    soundBtn.addEventListener("click", () => {
+      appState.soundEnabled = !appState.soundEnabled;
+      if (appState.soundEnabled) playTone([659.25], 0.08);
+      saveState();
+      updateHeader();
+    });
+
+    unlockParentBtn.addEventListener("click", () => {
+      pinInput.value = "";
+      pinError.classList.add("hidden");
+      pinModal.classList.remove("hidden");
+      pinInput.focus();
+    });
+
+    pinCancelBtn.addEventListener("click", () => {
+      pinModal.classList.add("hidden");
+    });
+
+    pinForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (pinInput.value.trim() === appState.parentPin) {
+        pinModal.classList.add("hidden");
+        deviceConfig.deviceMode = "parent";
+        saveDeviceConfig();
+        currentView = "parent";
+        render();
+        showToast("已解鎖切換為家長模式！");
+      } else {
+        pinError.classList.remove("hidden");
+      }
+    });
+
+    appView.addEventListener("click", (event) => {
+      const openKidBtn = event.target.closest(".open-kid-btn");
+      if (openKidBtn) {
+        activeKidId = openKidBtn.dataset.kidId;
+        currentView = "kid";
+        render();
+        return;
+      }
+
+      if (event.target.closest("#open-shop-btn")) {
+        currentView = "shop";
+        render();
+        return;
+      }
+
+      const kidHabitBtn = event.target.closest(".kid-habit-btn");
+      if (kidHabitBtn) {
+        const { kidId, habitId } = kidHabitBtn.dataset;
+        const kid = appState.kids.find((k) => k.id === kidId);
+        const habit = kid?.habits.find((h) => h.id === habitId);
+        if (kid && habit && habit.status !== "approved") {
+          if (habit.status === "todo") {
+            const result = calculateHabitStars(habit, new Date());
+            habit.status = "pending";
+            habit.completedTimeLabel = result.timeLabel;
+            habit.pendingStars = result.stars;
+            habit.pendingNote = result.note;
+            playTone([523.25], 0.09);
+            showToast(`📩 已通知家長！${result.note}`);
+          } else {
+            habit.status = "todo";
+            habit.completedTimeLabel = null;
+            habit.pendingStars = null;
+            habit.pendingNote = "";
+            showToast(`已取消「${habit.label}」勾選`);
+          }
+          saveState();
+          render();
+        }
+        return;
+      }
+
+      const shopKidBtn = event.target.closest(".shop-kid-btn");
+      if (shopKidBtn) {
+        selectedShopKidId = shopKidBtn.dataset.kidId;
+        render();
+        return;
+      }
+
+      const redeemBtn = event.target.closest(".redeem-btn");
+      if (redeemBtn) {
+        const reward = appState.rewards.find((r) => r.id === redeemBtn.dataset.rewardId);
+        const kid = appState.kids.find((k) => k.id === selectedShopKidId) || appState.kids[0];
+        if (!reward || !kid || kid.stars < reward.cost) return;
+
+        kid.stars -= reward.cost;
+        appState.redemptions.unshift({
+          kidName: kid.name,
+          avatar: kid.avatar,
+          rewardTitle: reward.title,
+          cost: reward.cost
+        });
+        appState.redemptions = appState.redemptions.slice(0, 10);
+        playTone([587.33, 783.99, 987.77], 0.14);
+        fireConfetti();
+        saveState();
+        render();
+        showToast(`🎁 ${kid.name} 兌換「${reward.title}」(-${reward.cost}⭐)`);
+        return;
+      }
+
+      const scheduleTypeBtn = event.target.closest(".schedule-type-btn");
+      if (scheduleTypeBtn) {
+        newHabitScheduleType = scheduleTypeBtn.dataset.scheduleType;
+        render();
+        return;
+      }
+
+      const approveBtn = event.target.closest(".approve-btn");
+      if (approveBtn) {
+        const { kidId, habitId } = approveBtn.dataset;
+        const kid = appState.kids.find((k) => k.id === kidId);
+        const habit = kid?.habits.find((h) => h.id === habitId);
+        if (kid && habit && habit.status === "pending") {
+          const awarded =
+            typeof habit.pendingStars === "number"
+              ? habit.pendingStars
+              : typeof habit.baseStars === "number"
+                ? habit.baseStars
+                : 1;
+          habit.status = "approved";
+          kid.stars += awarded;
+          playTone([523.25, 659.25], 0.1);
+
+          const allApproved =
+            kid.habits.length > 0 && kid.habits.every((h) => h.status === "approved");
+          if (allApproved && !kid.bonusAwardedToday) {
+            kid.stars += 2;
+            kid.streak += 1;
+            kid.bonusAwardedToday = true;
+            playTone([523.25, 659.25, 783.99, 1046.5], 0.16);
+            fireConfetti();
+            showToast(`🎉 ${kid.name} 全數通過（連續 ${kid.streak} 天），+${awarded}⭐ 再加贈 +2⭐！`);
+          } else {
+            showToast(`✅ 已確認 ${kid.name}「${habit.label}」(+${awarded}⭐)`);
+          }
+          saveState();
+          render();
+        }
+        return;
+      }
+
+      const rejectBtn = event.target.closest(".reject-btn");
+      if (rejectBtn) {
+        const { kidId, habitId } = rejectBtn.dataset;
+        const kid = appState.kids.find((k) => k.id === kidId);
+        const habit = kid?.habits.find((h) => h.id === habitId);
+        if (kid && habit && habit.status === "pending") {
+          habit.status = "todo";
+          habit.completedTimeLabel = null;
+          habit.pendingStars = null;
+          habit.pendingNote = "";
+          saveState();
+          render();
+          showToast(`↩️ 已退回 ${kid.name}「${habit.label}」`);
+        }
+        return;
+      }
+
+      const parentKidTab = event.target.closest(".parent-kid-tab");
+      if (parentKidTab) {
+        parentSelectedKidId = parentKidTab.dataset.kidId;
+        editingKidId = null;
+        pickingAvatarKidId = null;
+        render();
+        return;
+      }
+
+      const avatarBtn = event.target.closest(".avatar-btn");
+      if (avatarBtn) {
+        const kidId = avatarBtn.dataset.kidId;
+        pickingAvatarKidId = pickingAvatarKidId === kidId ? null : kidId;
+        render();
+        return;
+      }
+
+      const avatarOptionBtn = event.target.closest(".avatar-option-btn");
+      if (avatarOptionBtn) {
+        const { kidId, avatar } = avatarOptionBtn.dataset;
+        const kid = appState.kids.find((k) => k.id === kidId);
+        if (kid && avatar) {
+          kid.avatar = avatar;
+          pickingAvatarKidId = null;
+          playTone([659.25], 0.07);
+          saveState();
+          render();
+        }
+        return;
+      }
+
+      const editBtn = event.target.closest(".edit-name-btn");
+      if (editBtn) {
+        editingKidId = editBtn.dataset.kidId;
+        render();
+        return;
+      }
+
+      const deleteHabitBtn = event.target.closest(".delete-habit-btn");
+      if (deleteHabitBtn) {
+        const { kidId, habitId } = deleteHabitBtn.dataset;
+        const kid = appState.kids.find((k) => k.id === kidId);
+        if (kid) {
+          kid.habits = kid.habits.filter((h) => h.id !== habitId);
+          saveState();
+          render();
+        }
+        return;
+      }
+
+      const deleteRewardBtn = event.target.closest(".delete-reward-btn");
+      if (deleteRewardBtn) {
+        const id = deleteRewardBtn.dataset.rewardId;
+        const index = appState.rewards.findIndex((r) => r.id === id);
+        if (index !== -1) {
+          appState.rewards.splice(index, 1);
+          saveState();
+          render();
+        }
+        return;
+      }
+
+      if (event.target.closest("#switch-kid-mode-btn")) {
+        deviceConfig.deviceMode = "kid";
+        saveDeviceConfig();
+        currentView = "home";
+        render();
+        showToast("已切換為小孩模式！家長控制已隱藏。");
+        return;
+      }
+
+      if (event.target.closest("#disconnect-cloud-btn")) {
+        disconnectCloud();
+        showToast("已中斷雲端連線，改回本機模式。");
+        return;
+      }
+
+      if (event.target.closest("#reset-btn")) {
+        appState.kids.forEach((kid) => {
+          const finishedAll =
+            kid.habits.length > 0 && kid.habits.every((h) => h.status === "approved");
+          if (!finishedAll) kid.streak = 0;
+          kid.habits.forEach((habit) => {
+            habit.status = "todo";
+            habit.completedTimeLabel = null;
+            habit.pendingStars = null;
+            habit.pendingNote = "";
+          });
+          kid.bonusAwardedToday = false;
+        });
+        saveState();
+        render();
+        showToast("已開啟新的一天！累積星星與連續天數都有保留。");
+      }
+    });
+
+    appView.addEventListener("submit", (event) => {
+      event.preventDefault();
+
+      const addHabitForm = event.target.closest(".add-habit-form");
+      if (addHabitForm) {
+        const { kidId } = addHabitForm.dataset;
+        const labelInput = addHabitForm.querySelector('input[name="habitLabel"]');
+        const starsInput = addHabitForm.querySelector('input[name="habitStars"]');
+        const label = labelInput.value.trim();
+        const baseStars = parseInt(starsInput.value, 10);
+        if (!label) return;
+
+        let deadline = "";
+        const weeklyDeadlines = {};
+        if (newHabitScheduleType === "all") {
+          const deadlineInput = addHabitForm.querySelector('input[name="habitDeadline"]');
+          deadline = deadlineInput ? deadlineInput.value.trim() : "";
+        } else {
+          WEEKDAYS.forEach((w) => {
+            const input = addHabitForm.querySelector(`input[name="weekday_${w.day}"]`);
+            if (input && input.value.trim()) {
+              weeklyDeadlines[String(w.day)] = input.value.trim();
+            }
+          });
+        }
+
+        const kid = appState.kids.find((k) => k.id === kidId);
+        if (kid) {
+          kid.habits.push({
+            id: `h${appState.nextHabitId++}`,
+            label,
+            baseStars: Number.isNaN(baseStars) || baseStars < 1 ? 1 : baseStars,
+            scheduleType: newHabitScheduleType,
+            deadline,
+            weeklyDeadlines,
+            status: "todo"
+          });
+          if (kid.bonusAwardedToday) kid.bonusAwardedToday = false;
+          saveState();
+          render();
+        }
+        return;
+      }
+
+      const editForm = event.target.closest(".edit-name-form");
+      if (editForm) {
+        const { kidId } = editForm.dataset;
+        const input = editForm.querySelector('input[name="kidName"]');
+        const newName = input.value.trim();
+        const kid = appState.kids.find((k) => k.id === kidId);
+        if (kid && newName) {
+          kid.name = newName;
+          saveState();
+        }
+        editingKidId = null;
+        render();
+        return;
+      }
+
+      if (event.target.id === "add-reward-form") {
+        const titleInput = event.target.querySelector('input[name="rewardTitle"]');
+        const costInput = event.target.querySelector('input[name="rewardCost"]');
+        const title = titleInput.value.trim();
+        const cost = parseInt(costInput.value, 10);
+        if (!title || Number.isNaN(cost) || cost < 1) return;
+        appState.rewards.push({
+          id: `r${appState.nextRewardId++}`,
+          title,
+          cost,
+          icon: "🎁"
+        });
+        saveState();
+        render();
+        return;
+      }
+
+      if (event.target.id === "change-pin-form") {
+        const pinVal = event.target.querySelector('input[name="newPin"]').value.trim();
+        if (!pinVal) return;
+        appState.parentPin = pinVal;
+        saveState();
+        showToast("已更新家長解鎖密碼！");
+        return;
+      }
+
+      if (event.target.id === "cloud-config-form") {
+        const codeVal = event.target.querySelector('input[name="familyCode"]').value.trim() || "my-family";
+        const configText = event.target.querySelector('textarea[name="firebaseConfigText"]').value.trim();
+        const parsedConfig = parseFirebaseConfigInput(configText);
+        if (!parsedConfig) {
+          showToast("請貼上包含 apiKey 與 projectId 的完整 Firebase 設定！");
+          return;
+        }
+        deviceConfig.familyCode = codeVal;
+        deviceConfig.firebaseConfig = parsedConfig;
+        saveDeviceConfig();
+        connectToCloud(parsedConfig, true);
+        showToast("正在連線至 Firebase 雲端資料庫⋯");
+      }
+    });
+
+    // 若已存有 Firebase 設定，啟動時自動連線雲端
+    if (deviceConfig.firebaseConfig) {
+      connectToCloud(deviceConfig.firebaseConfig, false);
+    }
+
+    render();
+  </script>
+</body>
+</html>
