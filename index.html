@@ -201,13 +201,18 @@
       { id: "r3", title: "決定今天晚餐菜色", cost: 12, icon: "🍽️" }
     ];
 
-    // 1. 本機設定（裝置模式與 Firebase 設定）
+    // 1. 本機設定（裝置模式、網址家庭代碼與 Firebase 設定）
     function loadDeviceConfig() {
       let urlMode = null;
+      let urlFamily = null;
       try {
         const params = new URLSearchParams(window.location.search);
         if (params.get("mode") === "kid" || params.get("mode") === "parent") {
           urlMode = params.get("mode");
+        }
+        const rawFamily = params.get("family");
+        if (typeof rawFamily === "string" && rawFamily.trim()) {
+          urlFamily = rawFamily.trim();
         }
       } catch (err) {
         // 忽略 URL 解析錯誤
@@ -219,9 +224,9 @@
           const parsed = JSON.parse(raw);
           return {
             deviceMode: urlMode || (parsed.deviceMode === "kid" ? "kid" : "parent"),
-            familyCode: typeof parsed.familyCode === "string" && parsed.familyCode.trim()
+            familyCode: urlFamily || (typeof parsed.familyCode === "string" && parsed.familyCode.trim()
               ? parsed.familyCode.trim()
-              : "my-family",
+              : "my-family"),
             firebaseConfig: parsed.firebaseConfig || null
           };
         }
@@ -230,7 +235,7 @@
       }
       return {
         deviceMode: urlMode || "parent",
-        familyCode: "my-family",
+        familyCode: urlFamily || "my-family",
         firebaseConfig: null
       };
     }
@@ -1936,9 +1941,30 @@
       }
     });
 
-    // 若已存有 Firebase 設定，啟動時自動連線雲端
+    // 自動嘗試讀取同目錄下的 firebaseConfig.txt（若本機尚未設定）
+    async function tryLoadExternalFirebaseConfig() {
+      if (deviceConfig.firebaseConfig) return;
+      try {
+        const res = await fetch("./firebaseConfig.txt", { cache: "no-store" });
+        if (!res.ok) return;
+        const text = await res.text();
+        const parsedConfig = parseFirebaseConfigInput(text);
+        if (parsedConfig) {
+          deviceConfig.firebaseConfig = parsedConfig;
+          saveDeviceConfig();
+          connectToCloud(parsedConfig, false);
+          render();
+        }
+      } catch (err) {
+        // 無外部設定檔或受環境限制時靜默略過，改由本機或手動貼上
+      }
+    }
+
+    // 若已存有 Firebase 設定，啟動時自動連線雲端；否則嘗試讀取 firebaseConfig.txt
     if (deviceConfig.firebaseConfig) {
       connectToCloud(deviceConfig.firebaseConfig, false);
+    } else {
+      tryLoadExternalFirebaseConfig();
     }
 
     render();
