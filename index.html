@@ -26,8 +26,8 @@
 <body class="min-h-screen bg-amber-50 text-slate-800 py-6 px-4">
   <div class="max-w-3xl mx-auto">
     <!-- 頂部導覽列 -->
-    <header class="flex flex-wrap items-center justify-between gap-3 mb-6">
-      <div class="flex items-center gap-2.5">
+    <header class="flex flex-col gap-2 mb-6">
+      <div class="flex items-center justify-between gap-2">
         <button
           id="nav-home-btn"
           type="button"
@@ -50,20 +50,13 @@
         </button>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex justify-end">
         <span
           id="sync-status-pill"
-          class="px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-500"
+          class="px-2.5 py-1 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-500"
         >
           💾 本機模式
         </span>
-        <button
-          id="sound-btn"
-          type="button"
-          class="px-3.5 py-2 text-sm font-medium bg-white border border-slate-300 rounded-xl shadow-sm hover:bg-slate-100 active:scale-95 transition cursor-pointer"
-        >
-          🔊 音效開
-        </button>
       </div>
     </header>
 
@@ -442,7 +435,6 @@
     const navParentBtn = document.getElementById("nav-parent-btn");
     const pendingBadge = document.getElementById("pending-badge");
     const syncStatusPill = document.getElementById("sync-status-pill");
-    const soundBtn = document.getElementById("sound-btn");
     const toastBanner = document.getElementById("toast-banner");
     const kidModeFooter = document.getElementById("kid-mode-footer");
     const unlockParentBtn = document.getElementById("unlock-parent-btn");
@@ -456,7 +448,6 @@
     let pendingPinAction = null;
 
     function playTone(frequencies, duration = 0.12) {
-      if (!appState.soundEnabled) return;
       try {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (!AudioContextClass) return;
@@ -738,8 +729,6 @@
       } else {
         pendingBadge.classList.add("hidden");
       }
-
-      soundBtn.textContent = appState.soundEnabled ? "🔊 音效開" : "🔇 靜音";
 
       if (cloudStatus === "connected") {
         syncStatusPill.textContent = "☁️ 雲端已同步";
@@ -1473,18 +1462,9 @@
         : "";
 
       appView.innerHTML = `
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
-          <div>
-            <h1 class="text-2xl font-bold text-slate-900">🛡️ 家長控制中心</h1>
-            <p class="text-sm text-slate-600 mt-0.5">確認小孩回報的任務、設定習慣與時間、管理商店獎品與雲端同步。</p>
-          </div>
-          <button
-            id="reset-btn"
-            type="button"
-            class="self-start sm:self-auto px-4 py-2 text-sm font-medium bg-white border border-slate-300 rounded-xl shadow-sm hover:bg-slate-100 active:scale-95 transition cursor-pointer"
-          >
-            開啟新的一天（重置今日）
-          </button>
+        <div class="mb-6">
+          <h1 class="text-2xl font-bold text-slate-900">🛡️ 家長控制中心</h1>
+          <p class="text-sm text-slate-600 mt-0.5">確認小孩回報的任務、設定習慣與時間、管理商店獎品與雲端同步。</p>
         </div>
 
         <div class="flex flex-col gap-6">
@@ -1758,6 +1738,28 @@
               </div>
             </form>
           </section>
+
+          <!-- 區塊 5：重置資料區（置底防誤觸） -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-1">🔄 重置與新的一天</h2>
+            <p class="text-xs text-slate-500 mb-4">為避免誤觸，每日重置與歸零按鈕集中在此區。</p>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button
+                id="reset-btn"
+                type="button"
+                class="px-4 py-2 text-sm font-medium bg-white border border-slate-300 rounded-xl shadow-sm hover:bg-slate-100 active:scale-95 transition cursor-pointer"
+              >
+                開啟新的一天（重置今日）
+              </button>
+              <button
+                id="reset-all-stars-btn"
+                type="button"
+                class="px-4 py-2 text-sm font-medium bg-rose-50 text-rose-700 border border-rose-200 rounded-xl shadow-sm hover:bg-rose-100 active:scale-95 transition cursor-pointer"
+              >
+                重置全部星星（歸零）
+              </button>
+            </div>
+          </section>
         </div>
       `;
 
@@ -1799,13 +1801,6 @@
       render();
     });
 
-    soundBtn.addEventListener("click", () => {
-      appState.soundEnabled = !appState.soundEnabled;
-      if (appState.soundEnabled) playTone([659.25], 0.08);
-      saveState();
-      updateHeader();
-    });
-
     function openPinModal(action, titleText, descText) {
       pendingPinAction = action;
       pinModalTitle.textContent = titleText;
@@ -1840,6 +1835,26 @@
       const action = pendingPinAction || { type: "unlock-parent" };
       pendingPinAction = null;
       pinModal.classList.add("hidden");
+
+      if (action.type === "reset-all-stars") {
+        appState.kids.forEach((kid) => {
+          kid.stars = 0;
+          kid.streak = 0;
+          kid.bonusAwardedToday = false;
+          kid.habits.forEach((habit) => {
+            habit.status = "todo";
+            habit.completedTimeLabel = null;
+            habit.pendingStars = null;
+            habit.pendingNote = "";
+          });
+        });
+        appState.starHistory = [];
+        appState.redemptions = [];
+        saveState();
+        render();
+        showToast("🔄 已將所有星星、曲線與兌換紀錄歸零，保留習慣與獎品設定！");
+        return;
+      }
 
       if (action.type === "revoke-stars") {
         const kid = appState.kids.find((k) => k.id === action.kidId);
@@ -2153,6 +2168,15 @@
       if (event.target.closest("#disconnect-cloud-btn")) {
         disconnectCloud();
         showToast("已中斷雲端連線，改回本機模式。");
+        return;
+      }
+
+      if (event.target.closest("#reset-all-stars-btn")) {
+        openPinModal(
+          { type: "reset-all-stars" },
+          "🔄 重置全部星星（歸零）",
+          "請輸入家長密碼以清除所有測試星星、連續天數、曲線與兌換紀錄（小孩名字、習慣與獎品設定會保留）"
+        );
         return;
       }
 
