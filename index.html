@@ -424,7 +424,8 @@
     let editingHabit = null; // { kidId, habitId, scheduleType, draftLabel, draftStars }
     let pickingAvatarKidId = null;
     let newHabitScheduleType = "all";
-    let newHabitTarget = "single"; // "single" | "all" 
+    let newHabitTarget = "single"; // "single" | "all"
+    let newHabitDraft = { label: "", stars: 1, deadline: "", weeklyDeadlines: {} };
     let chartRange = "daily";
     let starsChartInstance = null;
     let toastTimer = null;
@@ -541,7 +542,24 @@
       target.setHours(targetHour, targetMin, 0, 0);
 
       if (now.getTime() > target.getTime()) {
-        return { stars: 0, timeLabel, note: `逾時 (0⭐)` };
+        const lateMinutes = Math.floor((now.getTime() - target.getTime()) / 60000);
+        const penalty = Math.floor(lateMinutes / 2);
+        const remainingStars = Math.max(0, base - penalty);
+        if (remainingStars === 0) {
+          return { stars: 0, timeLabel, note: `逾時 ${lateMinutes} 分 (扣光 0⭐)` };
+        }
+        if (penalty > 0) {
+          return {
+            stars: remainingStars,
+            timeLabel,
+            note: `逾時 ${lateMinutes} 分 (-${penalty}⭐，共 ${remainingStars}⭐)`
+          };
+        }
+        return {
+          stars: remainingStars,
+          timeLabel,
+          note: `剛過時間 (未扣星，共 ${remainingStars}⭐)`
+        };
       }
 
       const earlyMinutes = Math.floor((target.getTime() - now.getTime()) / 60000);
@@ -549,7 +567,7 @@
         return { stars: base, timeLabel, note: `非加碼時段 (${base}⭐)` };
       }
 
-      const bonus = Math.min(10, Math.max(0, earlyMinutes));
+      const bonus = Math.min(5, Math.floor(Math.max(0, earlyMinutes) / 2));
       const total = base + bonus;
       return {
         stars: total,
@@ -923,10 +941,12 @@
                     data-habit-id="${habit.id}"
                     class="kid-habit-btn w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border bg-white border-slate-200 text-slate-800 focus:outline-none transition text-left cursor-pointer"
                   >
-                    <div class="flex flex-wrap items-center gap-2 min-w-0">
-                      <span class="text-base font-semibold">${escapeHtml(habit.label)}</span>
-                      <span class="text-xs font-bold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full">⭐ ${base}</span>
-                      ${deadlineBadge}
+                    <div class="min-w-0">
+                      <span class="text-base font-semibold block truncate">${escapeHtml(habit.label)}</span>
+                      <div class="flex flex-wrap items-center gap-2 mt-1">
+                        <span class="text-xs font-semibold text-amber-700">可得 ⭐ ${base}</span>
+                        ${deadlineBadge}
+                      </div>
                     </div>
                     <span class="w-8 h-8 rounded-xl border-2 border-slate-300 bg-white shrink-0" aria-label="尚未勾選"></span>
                   </button>
@@ -1131,14 +1151,14 @@
             <button
               type="button"
               data-kid-id="${kid.id}"
-              class="parent-kid-tab px-3 py-1.5 rounded-xl text-sm font-medium border transition cursor-pointer flex items-center gap-1.5 ${
+              class="parent-kid-tab px-2 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer flex items-center justify-center gap-1.5 min-w-0 ${
                 active
-                  ? "bg-slate-800 text-white border-slate-800"
+                  ? "bg-slate-800 text-white border-slate-800 shadow-sm"
                   : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
               }"
             >
-              <span>${kid.avatar}</span>
-              <span>${escapeHtml(kid.name)}</span>
+              <span class="shrink-0">${kid.avatar}</span>
+              <span class="truncate">${escapeHtml(kid.name)}</span>
             </button>
           `;
         })
@@ -1232,6 +1252,15 @@
                     typeof editingHabit.draftLabel === "string" ? editingHabit.draftLabel : habit.label;
                   const draftStars =
                     typeof editingHabit.draftStars === "number" ? editingHabit.draftStars : base;
+                  const draftDeadline =
+                    typeof editingHabit.draftDeadline === "string"
+                      ? editingHabit.draftDeadline
+                      : habit.deadline || "";
+                  const draftWeekly =
+                    editingHabit.draftWeeklyDeadlines &&
+                    typeof editingHabit.draftWeeklyDeadlines === "object"
+                      ? editingHabit.draftWeeklyDeadlines
+                      : habit.weeklyDeadlines || {};
 
                   const editScheduleInputs =
                     editScheduleType === "all"
@@ -1241,7 +1270,7 @@
                           <input
                             type="time"
                             name="habitDeadline"
-                            value="${escapeHtml(habit.deadline || "")}"
+                            value="${escapeHtml(draftDeadline)}"
                             aria-label="修改每天目標時間"
                             class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
                           />
@@ -1250,10 +1279,7 @@
                       : `
                         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-xl bg-white border border-slate-200">
                           ${WEEKDAYS.map((w) => {
-                            const wVal =
-                              habit.weeklyDeadlines && habit.weeklyDeadlines[String(w.day)]
-                                ? habit.weeklyDeadlines[String(w.day)]
-                                : "";
+                            const wVal = draftWeekly[String(w.day)] || "";
                             return `
                               <label class="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-700">
                                 <span class="font-semibold shrink-0">${w.short}</span>
@@ -1276,29 +1302,14 @@
                       data-kid-id="${selectedKid.id}"
                       data-habit-id="${habit.id}"
                     >
-                      <div class="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          name="habitLabel"
-                          value="${escapeHtml(draftLabel)}"
-                          maxlength="24"
-                          placeholder="習慣名稱"
-                          class="flex-1 min-w-[160px] px-3 py-1.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
-                        />
-                        <label class="flex items-center gap-1 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
-                          <span>基礎</span>
-                          <input
-                            type="number"
-                            name="habitStars"
-                            min="1"
-                            max="99"
-                            value="${draftStars}"
-                            aria-label="修改基礎星星數"
-                            class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
-                          />
-                          <span>⭐</span>
-                        </label>
-                      </div>
+                      <input
+                        type="text"
+                        name="habitLabel"
+                        value="${escapeHtml(draftLabel)}"
+                        maxlength="24"
+                        placeholder="習慣名稱"
+                        class="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
+                      />
 
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="inline-flex rounded-xl bg-white border border-slate-200 p-0.5">
@@ -1325,24 +1336,38 @@
                             分星期一～日設定
                           </button>
                         </div>
+                      </div>
 
+                      ${editScheduleInputs}
+
+                      <div class="flex items-center justify-between gap-2 pt-1">
+                        <label class="flex items-center gap-1 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
+                          <input
+                            type="number"
+                            name="habitStars"
+                            min="1"
+                            max="99"
+                            value="${draftStars}"
+                            aria-label="星星數"
+                            class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                          />
+                          <span>⭐</span>
+                        </label>
                         <div class="flex items-center gap-1.5">
                           <button
                             type="button"
-                            class="cancel-edit-habit-btn px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer"
+                            class="cancel-edit-habit-btn px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-600 rounded-xl hover:bg-slate-100 cursor-pointer"
                           >
                             取消
                           </button>
                           <button
                             type="submit"
-                            class="px-3 py-1.5 text-xs font-semibold bg-amber-500 text-white rounded-lg hover:bg-amber-600 cursor-pointer"
+                            class="px-3.5 py-1.5 text-xs font-semibold bg-amber-500 text-white rounded-xl hover:bg-amber-600 cursor-pointer"
                           >
                             儲存
                           </button>
                         </div>
                       </div>
-
-                      ${editScheduleInputs}
                     </form>
                   `;
                 }
@@ -1410,6 +1435,7 @@
               <input
                 type="time"
                 name="habitDeadline"
+                value="${escapeHtml(newHabitDraft.deadline || "")}"
                 aria-label="每天目標時間"
                 class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
               />
@@ -1417,19 +1443,24 @@
           `
           : `
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-              ${WEEKDAYS.map(
-                (w) => `
+              ${WEEKDAYS.map((w) => {
+                const wVal =
+                  newHabitDraft.weeklyDeadlines && newHabitDraft.weeklyDeadlines[String(w.day)]
+                    ? newHabitDraft.weeklyDeadlines[String(w.day)]
+                    : "";
+                return `
                   <label class="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700">
                     <span class="font-semibold shrink-0">${w.short}</span>
                     <input
                       type="time"
                       name="weekday_${w.day}"
+                      value="${escapeHtml(wVal)}"
                       aria-label="${w.short}目標時間"
                       class="text-xs font-medium text-slate-900 bg-transparent focus:outline-none"
                     />
                   </label>
-                `
-              ).join("")}
+                `;
+              }).join("")}
             </div>
           `;
 
@@ -1442,7 +1473,7 @@
                     <div class="flex items-center gap-2 min-w-0">
                       <span class="text-lg leading-none">${reward.icon || "🎁"}</span>
                       <span class="text-sm font-medium text-slate-800 truncate">${escapeHtml(reward.title)}</span>
-                      <span class="text-xs font-bold text-amber-700 shrink-0">⭐ ${reward.cost}</span>
+                      <span class="text-xs font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full shrink-0">⭐ ${reward.cost}</span>
                     </div>
                     <button
                       type="button"
@@ -1478,10 +1509,8 @@
 
           <!-- 區塊 2：小孩資料與習慣項目管理 -->
           <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-              <h2 class="text-base font-bold text-slate-900">📝 管理孩子與習慣項目</h2>
-              <div class="flex flex-wrap gap-2">${manageKidTabs}</div>
-            </div>
+            <h2 class="text-base font-bold text-slate-900 mb-3">📝 管理孩子與習慣項目</h2>
+            <div class="grid grid-cols-3 gap-2 mb-4">${manageKidTabs}</div>
 
             <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 mb-4">
               <div class="flex items-center justify-between gap-3">
@@ -1537,32 +1566,18 @@
                 </div>
               </div>
 
-              <div class="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  name="habitLabel"
-                  placeholder="${
-                    newHabitTarget === "all"
-                      ? "同時為三位小孩新增習慣（例如：刷牙）"
-                      : `為 ${escapeHtml(selectedKid.name)} 新增習慣（例如：刷牙）`
-                  }"
-                  maxlength="24"
-                  class="flex-1 min-w-[180px] px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
-                />
-                <label class="flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
-                  <span>基礎</span>
-                  <input
-                    type="number"
-                    name="habitStars"
-                    min="1"
-                    max="99"
-                    value="1"
-                    aria-label="基礎星星數"
-                    class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
-                  />
-                  <span>⭐</span>
-                </label>
-              </div>
+              <input
+                type="text"
+                name="habitLabel"
+                value="${escapeHtml(newHabitDraft.label || "")}"
+                placeholder="${
+                  newHabitTarget === "all"
+                    ? "同時為三位小孩新增習慣（例如：刷牙）"
+                    : `為 ${escapeHtml(selectedKid.name)} 新增習慣（例如：刷牙）`
+                }"
+                maxlength="24"
+                class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
+              />
 
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="inline-flex rounded-xl bg-slate-100 p-1">
@@ -1589,7 +1604,23 @@
                     分星期一～日設定
                   </button>
                 </div>
+              </div>
 
+              ${scheduleInputs}
+
+              <div class="flex items-center justify-between gap-2">
+                <label class="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+                  <input
+                    type="number"
+                    name="habitStars"
+                    min="1"
+                    max="99"
+                    value="${newHabitDraft.stars || 1}"
+                    aria-label="星星數"
+                    class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                  />
+                  <span>⭐</span>
+                </label>
                 <button
                   type="submit"
                   class="px-4 py-2 text-sm font-medium bg-amber-500 text-white rounded-xl hover:bg-amber-600 active:scale-95 transition shrink-0 cursor-pointer"
@@ -1598,10 +1629,8 @@
                 </button>
               </div>
 
-              ${scheduleInputs}
-
               <p class="text-[11px] text-slate-400">
-                前 1 小時內完成，每提前 1 分多 +1⭐（最多 +10⭐）；超過時間 0⭐。
+                前 1 小時內每提前 2 分多 +1⭐（最多 +5⭐）；逾時每多 2 分扣 1⭐，最多扣至 0⭐。
               </p>
             </form>
           </section>
@@ -1612,27 +1641,30 @@
             <div class="flex flex-col gap-2 mb-4">
               ${manageRewards}
             </div>
-            <form id="add-reward-form" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-3 border-t border-slate-100">
+            <form id="add-reward-form" class="flex flex-col gap-3 pt-3 border-t border-slate-100">
               <input
                 type="text"
                 name="rewardTitle"
                 placeholder="新增獎品（例如：去公園玩 30 分鐘）"
                 maxlength="24"
-                class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
+                class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
               />
-              <div class="flex items-center gap-2">
-                <input
-                  type="number"
-                  name="rewardCost"
-                  min="1"
-                  max="99"
-                  value="5"
-                  class="w-20 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
-                />
-                <span class="text-xs text-slate-500 shrink-0">顆星</span>
+              <div class="flex items-center justify-between gap-2">
+                <label class="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+                  <input
+                    type="number"
+                    name="rewardCost"
+                    min="1"
+                    max="99"
+                    value="5"
+                    aria-label="所需星星數"
+                    class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                  />
+                  <span>⭐</span>
+                </label>
                 <button
                   type="submit"
-                  class="px-4 py-2 text-sm font-medium bg-amber-500 text-white rounded-xl hover:bg-amber-600 transition shrink-0 cursor-pointer"
+                  class="px-4 py-2 text-sm font-medium bg-amber-500 text-white rounded-xl hover:bg-amber-600 active:scale-95 transition shrink-0 cursor-pointer"
                 >
                   新增獎品
                 </button>
@@ -1715,13 +1747,7 @@
                   : ""
               }
 
-              <div class="flex flex-wrap items-center gap-2">
-                <button
-                  type="submit"
-                  class="px-4 py-2 text-sm font-semibold bg-emerald-500 text-white rounded-xl hover:bg-emerald-600 transition cursor-pointer"
-                >
-                  ☁️ 連線並同步雲端
-                </button>
+              <div class="flex flex-wrap items-center justify-end gap-2">
                 ${
                   deviceConfig.firebaseConfig
                     ? `
@@ -1735,6 +1761,12 @@
                     `
                     : ""
                 }
+                <button
+                  type="submit"
+                  class="px-4 py-2 text-sm font-semibold bg-emerald-500 text-white rounded-xl hover:bg-emerald-600 active:scale-95 transition cursor-pointer"
+                >
+                  ☁️ 連線並同步雲端
+                </button>
               </div>
             </form>
           </section>
@@ -1989,7 +2021,34 @@
 
       const scheduleTypeBtn = event.target.closest(".schedule-type-btn");
       if (scheduleTypeBtn) {
-        newHabitScheduleType = scheduleTypeBtn.dataset.scheduleType;
+        const form = scheduleTypeBtn.closest(".add-habit-form");
+        if (form) {
+          const labelVal = form.querySelector('input[name="habitLabel"]')?.value;
+          const starsVal = parseInt(form.querySelector('input[name="habitStars"]')?.value, 10);
+          if (typeof labelVal === "string") newHabitDraft.label = labelVal;
+          if (!Number.isNaN(starsVal) && starsVal >= 1) newHabitDraft.stars = starsVal;
+
+          if (newHabitScheduleType === "all") {
+            const dlVal = form.querySelector('input[name="habitDeadline"]')?.value?.trim() || "";
+            newHabitDraft.deadline = dlVal;
+          } else {
+            WEEKDAYS.forEach((w) => {
+              const wInput = form.querySelector(`input[name="weekday_${w.day}"]`);
+              if (wInput) {
+                newHabitDraft.weeklyDeadlines[String(w.day)] = wInput.value.trim();
+              }
+            });
+          }
+        }
+        const nextType = scheduleTypeBtn.dataset.scheduleType === "weekly" ? "weekly" : "all";
+        if (nextType === "weekly" && newHabitDraft.deadline) {
+          WEEKDAYS.forEach((w) => {
+            if (!newHabitDraft.weeklyDeadlines[String(w.day)]) {
+              newHabitDraft.weeklyDeadlines[String(w.day)] = newHabitDraft.deadline;
+            }
+          });
+        }
+        newHabitScheduleType = nextType;
         render();
         return;
       }
@@ -2075,7 +2134,12 @@
             habitId,
             scheduleType: habit.scheduleType === "weekly" ? "weekly" : "all",
             draftLabel: habit.label,
-            draftStars: typeof habit.baseStars === "number" ? habit.baseStars : 1
+            draftStars: typeof habit.baseStars === "number" ? habit.baseStars : 1,
+            draftDeadline: typeof habit.deadline === "string" ? habit.deadline : "",
+            draftWeeklyDeadlines:
+              habit.weeklyDeadlines && typeof habit.weeklyDeadlines === "object"
+                ? { ...habit.weeklyDeadlines }
+                : {}
           };
           render();
         }
@@ -2096,9 +2160,30 @@
           const starsVal = parseInt(form.querySelector('input[name="habitStars"]')?.value, 10);
           if (typeof labelVal === "string") editingHabit.draftLabel = labelVal;
           if (!Number.isNaN(starsVal) && starsVal >= 1) editingHabit.draftStars = starsVal;
+
+          if (editingHabit.scheduleType === "all") {
+            const dlVal = form.querySelector('input[name="habitDeadline"]')?.value?.trim() || "";
+            editingHabit.draftDeadline = dlVal;
+          } else {
+            if (!editingHabit.draftWeeklyDeadlines) editingHabit.draftWeeklyDeadlines = {};
+            WEEKDAYS.forEach((w) => {
+              const wInput = form.querySelector(`input[name="weekday_${w.day}"]`);
+              if (wInput) {
+                editingHabit.draftWeeklyDeadlines[String(w.day)] = wInput.value.trim();
+              }
+            });
+          }
         }
-        editingHabit.scheduleType =
-          editScheduleTypeBtn.dataset.scheduleType === "weekly" ? "weekly" : "all";
+        const nextType = editScheduleTypeBtn.dataset.scheduleType === "weekly" ? "weekly" : "all";
+        if (nextType === "weekly" && editingHabit.draftDeadline) {
+          if (!editingHabit.draftWeeklyDeadlines) editingHabit.draftWeeklyDeadlines = {};
+          WEEKDAYS.forEach((w) => {
+            if (!editingHabit.draftWeeklyDeadlines[String(w.day)]) {
+              editingHabit.draftWeeklyDeadlines[String(w.day)] = editingHabit.draftDeadline;
+            }
+          });
+        }
+        editingHabit.scheduleType = nextType;
         render();
         return;
       }
@@ -2243,6 +2328,7 @@
             });
             if (kid.bonusAwardedToday) kid.bonusAwardedToday = false;
           });
+          newHabitDraft = { label: "", stars: 1, deadline: "", weeklyDeadlines: {} };
           saveState();
           render();
           showToast(
