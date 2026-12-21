@@ -59,7 +59,14 @@
         </div>
       </div>
 
-      <div class="flex justify-end">
+      <div class="flex items-center justify-between gap-2">
+        <button
+          id="nav-shop-btn"
+          type="button"
+          class="px-3 py-1.5 text-xs font-semibold rounded-xl border transition cursor-pointer flex items-center gap-1"
+        >
+          🎁 獎勵商店
+        </button>
         <span
           id="sync-status-pill"
           class="px-2.5 py-1 text-xs font-semibold rounded-xl bg-white border border-slate-200 text-slate-500"
@@ -174,7 +181,8 @@
         accent: "bg-sky-100 text-sky-800 border-sky-200",
         barColor: "bg-sky-500",
         stars: 0,
-        streak: 0,
+        goldMedals: 0,
+        silverMedals: 0,
         habits: [
           { id: "h1", label: "早晚刷牙", baseStars: 1, scheduleType: "all", deadline: "21:00", weeklyDeadlines: {}, status: "todo" },
           { id: "h2", label: "自己收書包", baseStars: 1, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
@@ -188,7 +196,8 @@
         accent: "bg-rose-100 text-rose-800 border-rose-200",
         barColor: "bg-rose-500",
         stars: 0,
-        streak: 0,
+        goldMedals: 0,
+        silverMedals: 0,
         habits: [
           { id: "h4", label: "早晚刷牙", baseStars: 1, scheduleType: "all", deadline: "21:00", weeklyDeadlines: {}, status: "todo" },
           { id: "h5", label: "收拾玩具", baseStars: 1, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
@@ -202,7 +211,8 @@
         accent: "bg-emerald-100 text-emerald-800 border-emerald-200",
         barColor: "bg-emerald-500",
         stars: 0,
-        streak: 0,
+        goldMedals: 0,
+        silverMedals: 0,
         habits: [
           { id: "h7", label: "飯前洗手", baseStars: 1, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
           { id: "h8", label: "乖乖吃青菜", baseStars: 2, scheduleType: "all", deadline: "", weeklyDeadlines: {}, status: "todo" },
@@ -269,12 +279,15 @@
         ? parsed.kids.map((k) => ({
             ...k,
             stars: typeof k.stars === "number" ? k.stars : 0,
-            streak: typeof k.streak === "number" ? k.streak : 0,
+            goldMedals: typeof k.goldMedals === "number" && k.goldMedals >= 0 ? k.goldMedals : 0,
+            silverMedals: typeof k.silverMedals === "number" && k.silverMedals >= 0 ? k.silverMedals : 0,
             habits: Array.isArray(k.habits)
               ? k.habits.map((h) => ({
                   id: h.id,
                   label: h.label,
                   baseStars: typeof h.baseStars === "number" ? h.baseStars : 1,
+                  stackable: Boolean(h.stackable),
+                  pendingCount: typeof h.pendingCount === "number" && h.pendingCount >= 1 ? h.pendingCount : 1,
                   scheduleType: h.scheduleType === "weekly" ? "weekly" : "all",
                   deadline: typeof h.deadline === "string" ? h.deadline : "",
                   weeklyDeadlines:
@@ -295,10 +308,19 @@
         kids: migratedKids,
         nextHabitId: typeof parsed.nextHabitId === "number" ? parsed.nextHabitId : 10,
         rewards: Array.isArray(parsed.rewards)
-          ? parsed.rewards
+          ? parsed.rewards.map((r) => ({ ...r, stackable: Boolean(r.stackable) }))
           : JSON.parse(JSON.stringify(DEFAULT_REWARDS)),
         nextRewardId: typeof parsed.nextRewardId === "number" ? parsed.nextRewardId : 4,
         redemptions: Array.isArray(parsed.redemptions) ? parsed.redemptions : [],
+        pendingRedemptions: Array.isArray(parsed.pendingRedemptions) ? parsed.pendingRedemptions : [],
+        pendingMedalExchanges: Array.isArray(parsed.pendingMedalExchanges) ? parsed.pendingMedalExchanges : [],
+        goldStarValue: typeof parsed.goldStarValue === "number" && parsed.goldStarValue >= 1 ? parsed.goldStarValue : 5,
+        silverStarValue: typeof parsed.silverStarValue === "number" && parsed.silverStarValue >= 1 ? parsed.silverStarValue : 3,
+        lastSettledWeekKey:
+          typeof parsed.lastSettledWeekKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.lastSettledWeekKey)
+            ? parsed.lastSettledWeekKey
+            : "",
+        weeklyMedalHistory: Array.isArray(parsed.weeklyMedalHistory) ? parsed.weeklyMedalHistory : [],
         soundEnabled: typeof parsed.soundEnabled === "boolean" ? parsed.soundEnabled : true,
         parentPin: typeof parsed.parentPin === "string" && parsed.parentPin ? parsed.parentPin : "1234",
         starHistory: Array.isArray(parsed.starHistory) ? parsed.starHistory : [],
@@ -456,10 +478,13 @@
     let selectedShopKidId = appState.kids[0].id;
     let editingKidId = null;
     let editingHabit = null; // { kidId, habitId, scheduleType, draftLabel, draftStars }
+    let editingRewardId = null;
     let pickingAvatarKidId = null;
     let newHabitScheduleType = "all";
     let newHabitTarget = "single"; // "single" | "all"
-    let newHabitDraft = { label: "", stars: 1, deadline: "", weeklyDeadlines: {} };
+    let newHabitDraft = { label: "", stars: 1, stackable: false, deadline: "", weeklyDeadlines: {} };
+    const habitDraftCounts = {};
+    const rewardDraftCounts = {};
     let chartRange = "daily";
     let starsChartInstance = null;
     let toastTimer = null;
@@ -467,6 +492,7 @@
 
     const appView = document.getElementById("app-view");
     const navHomeBtn = document.getElementById("nav-home-btn");
+    const navShopBtn = document.getElementById("nav-shop-btn");
     const navParentBtn = document.getElementById("nav-parent-btn");
     const navParentLabel = document.getElementById("nav-parent-label");
     const navSettingsBtn = document.getElementById("nav-settings-btn");
@@ -561,6 +587,49 @@
       return habit.deadline || "";
     }
 
+    function syncHabitStackableState(form, notifyIfUnchecked = false) {
+      if (!form) return;
+      const stackCheckbox = form.querySelector('input[name="habitStackable"]');
+      const stackLabel = form.querySelector(".habit-stackable-label");
+      if (!stackCheckbox) return;
+      const anyTimeFilled = Array.from(form.querySelectorAll('input[type="time"]')).some((el) => el.value.trim());
+      if (anyTimeFilled) {
+        const wasChecked = stackCheckbox.checked;
+        stackCheckbox.checked = false;
+        stackCheckbox.disabled = true;
+        stackCheckbox.classList.remove("cursor-pointer");
+        stackCheckbox.classList.add("cursor-not-allowed");
+        if (stackLabel) {
+          stackLabel.classList.remove("text-slate-700", "cursor-pointer");
+          stackLabel.classList.add("text-slate-400", "opacity-60", "cursor-not-allowed");
+          stackLabel.title = "有設定目標時間的項目不支援累加功能";
+        }
+        if (notifyIfUnchecked && wasChecked) {
+          showToast("有設定目標時間的項目不支援累加功能");
+        }
+      } else {
+        stackCheckbox.disabled = false;
+        stackCheckbox.classList.remove("cursor-not-allowed");
+        stackCheckbox.classList.add("cursor-pointer");
+        if (stackLabel) {
+          stackLabel.classList.remove("text-slate-400", "opacity-60", "cursor-not-allowed");
+          stackLabel.classList.add("text-slate-700", "cursor-pointer");
+          stackLabel.title = "";
+        }
+      }
+    }
+
+    function habitHasDeadline(habit) {
+      if (!habit) return false;
+      if (habit.scheduleType === "weekly") {
+        return Boolean(
+          habit.weeklyDeadlines &&
+          Object.values(habit.weeklyDeadlines).some((v) => typeof v === "string" && v.trim())
+        );
+      }
+      return Boolean(typeof habit.deadline === "string" && habit.deadline.trim());
+    }
+
     function calculateHabitStars(habit, now = new Date()) {
       const base = typeof habit.baseStars === "number" ? habit.baseStars : 1;
       const dateKey = getLocalDateKey(now);
@@ -631,27 +700,126 @@
       return `${y}-${m}-${d}`;
     }
 
+    function addDaysToDateKey(dateKey, deltaDays) {
+      const [y, m, d] = dateKey.split("-").map((n) => parseInt(n, 10));
+      const dt = new Date(y, m - 1, d);
+      dt.setDate(dt.getDate() + deltaDays);
+      return getLocalDateKey(dt);
+    }
+
+    function getMondayOfDateKey(dateKey) {
+      const [y, m, d] = dateKey.split("-").map((n) => parseInt(n, 10));
+      const dt = new Date(y, m - 1, d);
+      const day = dt.getDay(); // 0=Sun, 1=Mon, ...
+      const offset = day === 0 ? -6 : 1 - day;
+      dt.setDate(dt.getDate() + offset);
+      return getLocalDateKey(dt);
+    }
+
+    function getCurrentWeekRange(now = new Date()) {
+      const todayKey = getLocalDateKey(now);
+      const startKey = getMondayOfDateKey(todayKey);
+      const endKey = addDaysToDateKey(startKey, 6);
+      return { startKey, endKey };
+    }
+
+    function getPreviousCompletedWeekRange(now = new Date()) {
+      const { startKey: thisMonday } = getCurrentWeekRange(now);
+      const startKey = addDaysToDateKey(thisMonday, -7);
+      const endKey = addDaysToDateKey(thisMonday, -1);
+      return { startKey, endKey };
+    }
+
+    function getWeeklyStarsMap(startKey, endKey) {
+      const map = {};
+      appState.kids.forEach((k) => { map[k.id] = 0; });
+      const history = Array.isArray(appState.starHistory) ? appState.starHistory : [];
+      history.forEach((entry) => {
+        if (entry && entry.date >= startKey && entry.date <= endKey && entry.stars > 0) {
+          map[entry.kidId] = (map[entry.kidId] || 0) + entry.stars;
+        }
+      });
+      return map;
+    }
+
+    function settleCompletedWeeks() {
+      const prevWeek = getPreviousCompletedWeekRange(new Date());
+      if (!appState.lastSettledWeekKey) {
+        appState.lastSettledWeekKey = prevWeek.startKey;
+        return false;
+      }
+      if (!Array.isArray(appState.weeklyMedalHistory)) {
+        appState.weeklyMedalHistory = [];
+      }
+      let changed = false;
+      let guard = 0;
+      while (appState.lastSettledWeekKey < prevWeek.startKey && guard < 12) {
+        guard += 1;
+        const targetStart = addDaysToDateKey(appState.lastSettledWeekKey, 7);
+        const targetEnd = addDaysToDateKey(targetStart, 6);
+        const starsMap = getWeeklyStarsMap(targetStart, targetEnd);
+        const sorted = appState.kids
+          .map((k) => ({ kid: k, stars: starsMap[k.id] || 0 }))
+          .sort((a, b) => b.stars - a.stars);
+
+        const topStars = sorted[0]?.stars || 0;
+        const rankings = [];
+        let awardedAny = false;
+        if (topStars > 0) {
+          const goldWinners = sorted.filter((x) => x.stars === topStars);
+          const remaining = sorted.filter((x) => x.stars < topStars && x.stars > 0);
+          const secondStars = goldWinners.length === 1 && remaining.length > 0 ? remaining[0].stars : 0;
+
+          sorted.forEach((x) => {
+            let medal = "";
+            if (x.stars === topStars) {
+              x.kid.goldMedals = (x.kid.goldMedals || 0) + 1;
+              medal = "gold";
+              awardedAny = true;
+            } else if (secondStars > 0 && x.stars === secondStars) {
+              x.kid.silverMedals = (x.kid.silverMedals || 0) + 1;
+              medal = "silver";
+              awardedAny = true;
+            }
+            rankings.push({
+              kidId: x.kid.id,
+              kidName: x.kid.name,
+              avatar: x.kid.avatar,
+              stars: x.stars,
+              medal
+            });
+          });
+        }
+        if (awardedAny) {
+          appState.weeklyMedalHistory.unshift({
+            weekStart: targetStart,
+            weekEnd: targetEnd,
+            rankings
+          });
+          if (appState.weeklyMedalHistory.length > 20) {
+            appState.weeklyMedalHistory = appState.weeklyMedalHistory.slice(0, 20);
+          }
+        }
+        appState.lastSettledWeekKey = targetStart;
+        changed = true;
+      }
+      return changed;
+    }
+
     function autoRolloverIfNewDay(shouldSave = true) {
       const todayKey = getLocalDateKey(new Date());
+      let changed = false;
       if (!appState.lastActiveDate) {
         appState.lastActiveDate = todayKey;
-        return false;
-      }
-      if (appState.lastActiveDate >= todayKey) {
-        return false;
-      }
+        changed = true;
+      } else if (appState.lastActiveDate < todayKey) {
+        const prevDateKey = appState.lastActiveDate;
+        if (!Array.isArray(appState.carryoverPending)) {
+          appState.carryoverPending = [];
+        }
 
-      const prevDateKey = appState.lastActiveDate;
-      if (!Array.isArray(appState.carryoverPending)) {
-        appState.carryoverPending = [];
-      }
-
-      appState.kids.forEach((kid) => {
-        const allApproved =
-          kid.habits.length > 0 && kid.habits.every((h) => h.status === "approved");
-        kid.streak = allApproved ? kid.streak + 1 : 0;
-
-        kid.habits.forEach((habit) => {
+        appState.kids.forEach((kid) => {
+          kid.habits.forEach((habit) => {
           if (habit.status === "pending") {
             const completedDate = habit.completedDate || prevDateKey;
             const duplicate = appState.carryoverPending.some(
@@ -684,9 +852,15 @@
         });
       });
 
-      appState.lastActiveDate = todayKey;
-      if (shouldSave) saveState();
-      return true;
+        appState.lastActiveDate = todayKey;
+        changed = true;
+      }
+
+      if (settleCompletedWeeks()) {
+        changed = true;
+      }
+      if (changed && shouldSave) saveState();
+      return changed;
     }
 
     function resolveDateKey(dateOrKey = new Date()) {
@@ -845,6 +1019,16 @@
 
     function getPendingNotifications() {
       const list = [];
+      if (Array.isArray(appState.pendingRedemptions)) {
+        appState.pendingRedemptions.forEach((item) => {
+          list.push({ isRedemption: true, redemption: item });
+        });
+      }
+      if (Array.isArray(appState.pendingMedalExchanges)) {
+        appState.pendingMedalExchanges.forEach((item) => {
+          list.push({ isMedalExchange: true, medalExchange: item });
+        });
+      }
       if (Array.isArray(appState.carryoverPending)) {
         appState.carryoverPending.forEach((item) => {
           list.push({ isCarryover: true, carryover: item });
@@ -906,12 +1090,19 @@
         }`;
       }
 
-      const isKidFlow = currentView === "home" || currentView === "kid" || currentView === "shop";
+      const isHomeFlow = currentView === "home" || currentView === "kid";
       navHomeBtn.className = `px-3 py-2 text-sm font-semibold rounded-xl border transition cursor-pointer ${
-        isKidFlow
+        isHomeFlow
           ? "bg-amber-500 text-white border-amber-500 shadow-sm"
           : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
       }`;
+      if (navShopBtn) {
+        navShopBtn.className = `px-3 py-1.5 text-xs font-semibold rounded-xl border transition cursor-pointer flex items-center gap-1 ${
+          currentView === "shop"
+            ? "bg-gradient-to-r from-amber-500 to-orange-500 text-white border-amber-500 shadow-sm"
+            : "bg-white text-amber-800 border-amber-300 hover:bg-amber-50"
+        }`;
+      }
     }
 
     // 2. 第一頁：首頁
@@ -931,9 +1122,14 @@
               <h2 class="text-base sm:text-xl font-bold text-slate-900 truncate max-w-full">
                 ${escapeHtml(kid.name)}
               </h2>
-              <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-xs sm:text-sm font-bold">
-                ⭐ ${kid.stars}
-              </span>
+              <div class="flex flex-wrap items-center justify-center gap-1">
+                <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-xs sm:text-sm font-bold">
+                  ⭐ ${kid.stars}
+                </span>
+                <span class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-semibold whitespace-nowrap">
+                  🥇${kid.goldMedals || 0} 🥈${kid.silverMedals || 0}
+                </span>
+              </div>
               ${
                 pendingCount > 0
                   ? `<p class="text-[11px] font-medium text-amber-700">⏳ ${pendingCount} 項待確認</p>`
@@ -967,17 +1163,10 @@
         .join("");
 
       appView.innerHTML = `
-        <div class="grid grid-cols-3 gap-3 sm:gap-5 mb-6">
+        <div class="grid grid-cols-3 gap-3 sm:gap-5 mb-5">
           ${kidCards}
         </div>
-        <button
-          id="open-shop-btn"
-          type="button"
-          class="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white font-bold text-base shadow-sm hover:from-amber-600 hover:to-orange-600 active:scale-[0.99] transition flex items-center justify-center gap-2 cursor-pointer mb-6"
-        >
-          <span>🎁 前往獎勵兌換商店</span>
-        </button>
-        <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5">
+        <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 mb-5">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h2 class="text-base font-bold text-slate-900">📈 得星星數量曲線</h2>
             <div class="inline-flex rounded-xl bg-slate-100 p-1">
@@ -988,6 +1177,48 @@
             <canvas id="stars-chart"></canvas>
           </div>
         </section>
+
+        ${(() => {
+          const { startKey, endKey } = getCurrentWeekRange(new Date());
+          const weekMap = getWeeklyStarsMap(startKey, endKey);
+          const ranked = appState.kids
+            .map((k) => ({ kid: k, stars: weekMap[k.id] || 0 }))
+            .sort((a, b) => b.stars - a.stars);
+          const latest = Array.isArray(appState.weeklyMedalHistory) ? appState.weeklyMedalHistory[0] : null;
+          const rows = ranked
+            .map((item, idx) => `
+              <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="w-6 text-center text-sm font-bold shrink-0">${item.stars > 0 && idx === 0 ? "🥇" : item.stars > 0 && idx === 1 ? "🥈" : `${idx + 1}.`}</span>
+                  <span class="text-lg leading-none">${item.kid.avatar}</span>
+                  <span class="text-sm font-bold text-slate-900 truncate">${escapeHtml(item.kid.name)}</span>
+                </div>
+                <span class="text-xs font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2.5 py-0.5 rounded-full shrink-0">
+                  本週 ⭐ ${item.stars}
+                </span>
+              </div>
+            `)
+            .join("");
+          const latestHtml = latest
+            ? `<p class="text-[11px] text-slate-500 mt-3">上週結算（${formatShortDate(latest.weekStart)}–${formatShortDate(latest.weekEnd)}）：${latest.rankings
+                .filter((r) => r.medal)
+                .map((r) => `${r.medal === "gold" ? "🥇" : "🥈"} ${escapeHtml(r.kidName)}（${r.stars}⭐）`)
+                .join("、") || "無發放獎牌"}</p>`
+            : "";
+          return `
+            <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5">
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <h2 class="text-base font-bold text-slate-900">🏆 本週星星排行</h2>
+                <span class="text-xs text-slate-500 font-medium">${formatShortDate(startKey)}–${formatShortDate(endKey)}</span>
+              </div>
+              <div class="flex flex-col gap-2">
+                ${rows}
+              </div>
+              <p class="text-[11px] text-slate-400 mt-2.5">每週日過後自動統計週一至週日總得星，第 1 名獲 🥇 金牌、第 2 名獲 🥈 銀牌。</p>
+              ${latestHtml}
+            </section>
+          `;
+        })()}
       `;
       renderStarsChart();
     }
@@ -1048,6 +1279,55 @@
                     </button>
                   `;
                 }
+                if (habit.stackable && !habitHasDeadline(habit)) {
+                  const count = Math.max(1, Math.min(99, habitDraftCounts[habit.id] || 1));
+                  const estTotal = base * count;
+                  return `
+                    <div class="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border bg-white border-slate-200 text-slate-800">
+                      <div class="min-w-0 flex-1">
+                        <span class="text-base font-semibold block truncate">${escapeHtml(habit.label)}</span>
+                        <div class="flex flex-wrap items-center gap-2 mt-1">
+                          <span class="text-xs font-semibold text-amber-700">可得 ⭐ ${count > 1 ? `${base}×${count} = ${estTotal}` : estTotal}</span>
+                          ${deadlineBadge}
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <div class="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
+                          <button
+                            type="button"
+                            data-habit-id="${habit.id}"
+                            data-delta="-1"
+                            class="habit-count-btn w-7 h-8 flex items-center justify-center text-sm font-bold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                            aria-label="減少次數"
+                          >−</button>
+                          <input
+                            type="number"
+                            min="1"
+                            max="99"
+                            value="${count}"
+                            data-habit-id="${habit.id}"
+                            aria-label="完成次數"
+                            class="habit-count-input w-8 h-8 text-center text-xs font-bold bg-transparent text-slate-900 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            data-habit-id="${habit.id}"
+                            data-delta="1"
+                            class="habit-count-btn w-7 h-8 flex items-center justify-center text-sm font-bold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                            aria-label="增加次數"
+                          >+</button>
+                        </div>
+                        <button
+                          type="button"
+                          data-kid-id="${kid.id}"
+                          data-habit-id="${habit.id}"
+                          class="kid-habit-btn w-8 h-8 rounded-xl border-2 border-slate-300 bg-white hover:border-amber-400 transition shrink-0 cursor-pointer"
+                          aria-label="回報完成"
+                        ></button>
+                      </div>
+                    </div>
+                  `;
+                }
                 return `
                   <button
                     type="button"
@@ -1067,7 +1347,7 @@
                 `;
               })
               .join("")
-          : `<p class="text-sm text-slate-400 text-center py-8 bg-white rounded-2xl border border-slate-200">目前還沒有習慣項目，請爸爸媽媽到「家長控制」新增喔！</p>`;
+          : `<p class="text-sm text-slate-400 text-center py-8 bg-white rounded-2xl border border-slate-200">目前還沒有習慣項目，請爸爸媽媽到「家長 → 商店管理」新增喔！</p>`;
 
       appView.innerHTML = `
         <div class="mb-5">
@@ -1087,8 +1367,8 @@
               <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-sm font-bold">
                 ⭐ ${kid.stars}
               </span>
-              <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-orange-800 text-xs font-semibold">
-                🔥 ${kid.streak} 天
+              <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold whitespace-nowrap">
+                🥇 ${kid.goldMedals || 0} 🥈 ${kid.silverMedals || 0}
               </span>
             </div>
           </div>
@@ -1117,7 +1397,7 @@
               data-kid-id="${kid.id}"
               class="shop-kid-btn px-2 py-2.5 rounded-xl border transition cursor-pointer flex flex-col items-center justify-center gap-1 ${
                 active
-                  ? "bg-amber-500 text-white border-amber-500 shadow-sm"
+                  ? "bg-slate-800 text-white border-slate-800 shadow-sm"
                   : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
               }"
             >
@@ -1125,9 +1405,12 @@
                 <span class="text-base leading-none shrink-0">${kid.avatar}</span>
                 <span class="text-sm font-bold truncate">${escapeHtml(kid.name)}</span>
               </div>
-              <span class="text-xs font-bold px-2 py-0.5 rounded-full ${
-                active ? "bg-amber-600 text-amber-50" : "bg-amber-100 text-amber-900"
-              }">⭐ ${kid.stars}</span>
+              <div class="flex flex-wrap items-center justify-center gap-1">
+                <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">⭐ ${kid.stars}</span>
+                <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded-full whitespace-nowrap ${
+                  active ? "bg-slate-700 text-slate-100" : "bg-slate-50 border border-slate-200 text-slate-700"
+                }">🥇${kid.goldMedals || 0} 🥈${kid.silverMedals || 0}</span>
+              </div>
             </button>
           `;
         })
@@ -1137,34 +1420,153 @@
         appState.rewards.length > 0
           ? appState.rewards
               .map((reward) => {
-                const canAfford = shopKid.stars >= reward.cost;
-                const missing = reward.cost - shopKid.stars;
+                const count = reward.stackable
+                  ? Math.max(1, Math.min(99, rewardDraftCounts[reward.id] || 1))
+                  : 1;
+                const totalCost = reward.cost * count;
+                const canAfford = shopKid.stars >= totalCost;
+                const missing = totalCost - shopKid.stars;
+                const pendingReq = Array.isArray(appState.pendingRedemptions)
+                  ? appState.pendingRedemptions.find(
+                      (req) => req.kidId === shopKid.id && req.rewardId === reward.id
+                    )
+                  : null;
+                const isPending = Boolean(pendingReq);
+                const stepperHtml =
+                  reward.stackable && !isPending
+                    ? `
+                      <div class="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0">
+                        <button
+                          type="button"
+                          data-reward-id="${reward.id}"
+                          data-delta="-1"
+                          class="reward-count-btn w-8 h-10 flex items-center justify-center text-sm font-bold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                          aria-label="減少兌換次數"
+                        >−</button>
+                        <input
+                          type="number"
+                          min="1"
+                          max="99"
+                          value="${count}"
+                          data-reward-id="${reward.id}"
+                          aria-label="兌換次數"
+                          class="reward-count-input w-9 h-10 text-center text-xs font-bold bg-transparent text-slate-900 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          data-reward-id="${reward.id}"
+                          data-delta="1"
+                          class="reward-count-btn w-8 h-10 flex items-center justify-center text-sm font-bold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                          aria-label="增加兌換次數"
+                        >+</button>
+                      </div>
+                    `
+                    : "";
                 return `
-                  <div class="flex flex-col justify-between gap-3 p-4 rounded-2xl border border-slate-200 bg-white shadow-sm">
+                  <div class="flex flex-col justify-between gap-3 p-4 rounded-2xl border ${
+                    isPending ? "border-amber-300 bg-amber-50/60" : "border-slate-200 bg-white"
+                  } shadow-sm">
                     <div class="flex items-center gap-3 min-w-0">
                       <span class="text-3xl leading-none shrink-0">${reward.icon || "🎁"}</span>
                       <div class="min-w-0">
                         <h3 class="text-base font-bold text-slate-900 truncate">${escapeHtml(reward.title)}</h3>
-                        <p class="text-xs font-semibold text-amber-700 mt-0.5">需要 ⭐ ${reward.cost} 顆星</p>
+                        <p class="text-xs font-semibold text-amber-700 mt-0.5">
+                          需要 ⭐ ${
+                            !isPending && reward.stackable && count > 1
+                              ? `${reward.cost}×${count} = ${totalCost}`
+                              : isPending && pendingReq.count > 1
+                                ? `${Math.round(pendingReq.cost / pendingReq.count)}×${pendingReq.count} = ${pendingReq.cost}`
+                                : isPending
+                                  ? pendingReq.cost
+                                  : totalCost
+                          } 顆星
+                        </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      data-reward-id="${reward.id}"
-                      ${canAfford ? "" : "disabled"}
-                      class="redeem-btn w-full py-2.5 px-3 rounded-xl text-sm font-semibold transition ${
-                        canAfford
-                          ? "bg-emerald-500 text-white hover:bg-emerald-600 active:scale-95 cursor-pointer"
-                          : "bg-slate-200 text-slate-500 cursor-not-allowed"
-                      }"
-                    >
-                      ${canAfford ? `幫 ${escapeHtml(shopKid.name)} 兌換` : `還差 ${missing} 顆星`}
-                    </button>
+                    <div class="flex items-center gap-2">
+                      ${stepperHtml}
+                      <button
+                        type="button"
+                        data-reward-id="${reward.id}"
+                        ${isPending || canAfford ? "" : "disabled"}
+                        class="redeem-btn flex-1 py-2.5 px-3 rounded-xl text-sm font-semibold focus:outline-none transition ${
+                          isPending
+                            ? "bg-amber-500 text-white active:scale-95 cursor-pointer"
+                            : canAfford
+                              ? "bg-emerald-500 text-white active:scale-95 cursor-pointer"
+                              : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                        }"
+                      >
+                        ${
+                          isPending
+                            ? "⏳ 已申請（點此取消）"
+                            : canAfford
+                              ? "申請兌換"
+                              : `還差 ${missing} 顆星`
+                        }
+                      </button>
+                    </div>
                   </div>
                 `;
               })
               .join("")
-          : `<p class="text-sm text-slate-400 col-span-full text-center py-8 bg-white rounded-2xl border border-slate-200">目前還沒有獎品，請爸爸媽媽到「家長控制」新增喔！</p>`;
+          : `<p class="text-sm text-slate-400 col-span-full text-center py-8 bg-white rounded-2xl border border-slate-200">目前還沒有獎品，請爸爸媽媽到「家長 → 商店管理」新增喔！</p>`;
+
+      const goldVal = appState.goldStarValue || 5;
+      const silverVal = appState.silverStarValue || 3;
+      const pendingGold = (appState.pendingMedalExchanges || []).find(
+        (m) => m.kidId === shopKid.id && m.medalType === "gold"
+      );
+      const pendingSilver = (appState.pendingMedalExchanges || []).find(
+        (m) => m.kidId === shopKid.id && m.medalType === "silver"
+      );
+      const medalExchangeSection = `
+        <div class="mt-6 bg-white rounded-2xl border border-slate-200 p-4">
+          <h2 class="text-sm font-bold text-slate-900 mb-3">🏅 獎牌兌換星星</h2>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="flex flex-col gap-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-bold text-amber-900">🥇 金牌</span>
+                <span class="text-xs font-semibold text-amber-700">持有 ${shopKid.goldMedals || 0}</span>
+              </div>
+              <button
+                type="button"
+                data-medal-type="gold"
+                ${pendingGold || (shopKid.goldMedals || 0) > 0 ? "" : "disabled"}
+                class="medal-exchange-btn w-full py-2 px-2 rounded-xl text-xs font-semibold focus:outline-none transition ${
+                  pendingGold
+                    ? "bg-amber-500 text-white active:scale-95 cursor-pointer"
+                    : (shopKid.goldMedals || 0) > 0
+                      ? "bg-emerald-500 text-white active:scale-95 cursor-pointer"
+                      : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                }"
+              >
+                ${pendingGold ? "⏳ 待確認（取消）" : `換 +${goldVal} ⭐`}
+              </button>
+            </div>
+            <div class="flex flex-col gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-bold text-slate-800">🥈 銀牌</span>
+                <span class="text-xs font-semibold text-slate-600">持有 ${shopKid.silverMedals || 0}</span>
+              </div>
+              <button
+                type="button"
+                data-medal-type="silver"
+                ${pendingSilver || (shopKid.silverMedals || 0) > 0 ? "" : "disabled"}
+                class="medal-exchange-btn w-full py-2 px-2 rounded-xl text-xs font-semibold focus:outline-none transition ${
+                  pendingSilver
+                    ? "bg-amber-500 text-white active:scale-95 cursor-pointer"
+                    : (shopKid.silverMedals || 0) > 0
+                      ? "bg-emerald-500 text-white active:scale-95 cursor-pointer"
+                      : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                }"
+              >
+                ${pendingSilver ? "⏳ 待確認（取消）" : `換 +${silverVal} ⭐`}
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
 
       const recentList =
         appState.redemptions.length > 0
@@ -1177,7 +1579,7 @@
                   .map(
                     (item) => `
                       <li class="text-xs bg-emerald-50 text-emerald-900 border border-emerald-200 px-3 py-1 rounded-full">
-                        ${item.avatar} ${escapeHtml(item.kidName)} 兌換了「${escapeHtml(item.rewardTitle)}」（-${item.cost} ⭐）
+                        ${item.dateLabel ? `<span class="font-semibold text-emerald-700">${escapeHtml(item.dateLabel)}</span>・` : ""}${item.avatar} ${escapeHtml(item.kidName)} 兌換了「${escapeHtml(item.rewardTitle)}${item.count > 1 ? ` ×${item.count}` : ""}」${item.cost > 0 ? `（-${item.cost} ⭐）` : ""}
                       </li>
                     `
                   )
@@ -1202,6 +1604,7 @@
           ${rewardCards}
         </div>
 
+        ${medalExchangeSection}
         ${recentList}
       `;
     }
@@ -1215,6 +1618,101 @@
         pendingList.length > 0
           ? pendingList
               .map((entry) => {
+                if (entry.isMedalExchange) {
+                  const req = entry.medalExchange;
+                  const liveKid = appState.kids.find((k) => k.id === req.kidId);
+                  const kidName = liveKid ? liveKid.name : req.kidName;
+                  const kidAvatar = liveKid ? liveKid.avatar : req.avatar;
+                  const isGold = req.medalType === "gold";
+                  const haveCount = liveKid ? (isGold ? liveKid.goldMedals || 0 : liveKid.silverMedals || 0) : 0;
+                  const canApprove = haveCount >= 1;
+                  return `
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200">
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="text-2xl leading-none shrink-0">${kidAvatar}</span>
+                        <div class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-[11px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 whitespace-nowrap">🏅 獎牌換星</span>
+                            <p class="text-sm font-bold text-slate-900">
+                              ${escapeHtml(kidName)} 於 ${escapeHtml(req.requestedTimeLabel || "剛才")} 申請用「${isGold ? "🥇 金牌" : "🥈 銀牌"}」換星星
+                            </p>
+                          </div>
+                          <p class="text-xs text-amber-800 mt-0.5">
+                            確認後將扣除 1 枚獎牌並發放 +${req.starValue}⭐（目前持有 ${haveCount} 枚）
+                          </p>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          data-medal-exchange-id="${escapeHtml(req.id)}"
+                          ${canApprove ? "" : "disabled"}
+                          class="approve-medal-exchange-btn px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
+                            canApprove
+                              ? "bg-emerald-500 text-white hover:bg-emerald-600 active:scale-95 cursor-pointer"
+                              : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                          }"
+                        >
+                          ✅ 確認發放
+                        </button>
+                        <button
+                          type="button"
+                          data-medal-exchange-id="${escapeHtml(req.id)}"
+                          class="reject-medal-exchange-btn px-3 py-1.5 text-xs font-semibold bg-white text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                        >
+                          ↩️ 退回
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                }
+
+                if (entry.isRedemption) {
+                  const req = entry.redemption;
+                  const liveKid = appState.kids.find((k) => k.id === req.kidId);
+                  const kidName = liveKid ? liveKid.name : req.kidName;
+                  const kidAvatar = liveKid ? liveKid.avatar : req.avatar;
+                  const canAffordNow = liveKid ? liveKid.stars >= req.cost : false;
+                  return `
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-sky-50 border border-sky-200">
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="text-2xl leading-none shrink-0">${kidAvatar}</span>
+                        <div class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-[11px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 whitespace-nowrap">🎁 兌換申請</span>
+                            <p class="text-sm font-bold text-slate-900">
+                              ${escapeHtml(kidName)} 於 ${escapeHtml(req.requestedTimeLabel || "剛才")} 申請「${escapeHtml(req.rewardTitle)}${req.count > 1 ? ` ×${req.count}` : ""}」
+                            </p>
+                          </div>
+                          <p class="text-xs text-sky-800 mt-0.5">
+                            確認後將扣除 ${req.cost}⭐${liveKid ? `（目前擁有 ${liveKid.stars}⭐${canAffordNow ? "" : "，星星不足"}）` : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          data-redemption-id="${escapeHtml(req.id)}"
+                          ${canAffordNow ? "" : "disabled"}
+                          class="approve-redemption-btn px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
+                            canAffordNow
+                              ? "bg-emerald-500 text-white hover:bg-emerald-600 active:scale-95 cursor-pointer"
+                              : "bg-slate-200 text-slate-500 cursor-not-allowed"
+                          }"
+                        >
+                          ✅ 確認兌換 (-${req.cost}⭐)
+                        </button>
+                        <button
+                          type="button"
+                          data-redemption-id="${escapeHtml(req.id)}"
+                          class="reject-redemption-btn px-3 py-1.5 text-xs font-semibold bg-white text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+                        >
+                          ↩️ 退回
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                }
                 if (entry.isCarryover) {
                   const item = entry.carryover;
                   const liveKid = appState.kids.find((k) => k.id === item.kidId);
@@ -1498,18 +1996,38 @@
                       ${editScheduleInputs}
 
                       <div class="flex items-center justify-between gap-2 pt-1">
-                        <label class="flex items-center gap-1 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
-                          <input
-                            type="number"
-                            name="habitStars"
-                            min="1"
-                            max="99"
-                            value="${draftStars}"
-                            aria-label="星星數"
-                            class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
-                          />
-                          <span>⭐</span>
-                        </label>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <label class="flex items-center gap-1 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
+                            <input
+                              type="number"
+                              name="habitStars"
+                              min="1"
+                              max="99"
+                              value="${draftStars}"
+                              aria-label="星星數"
+                              class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                            />
+                            <span>⭐</span>
+                          </label>
+                          ${(() => {
+                            const hasEditTime =
+                              editScheduleType === "all"
+                                ? Boolean((draftDeadline || "").trim())
+                                : Object.values(draftWeeklyDeadlines || {}).some((v) => String(v || "").trim());
+                            return `
+                              <label class="habit-stackable-label inline-flex items-center gap-1.5 text-xs font-medium select-none ${hasEditTime ? "text-slate-400 opacity-60 cursor-not-allowed" : "text-slate-700 cursor-pointer"}" title="${hasEditTime ? "有設定目標時間的項目不支援累加功能" : ""}">
+                                <input
+                                  type="checkbox"
+                                  name="habitStackable"
+                                  ${!hasEditTime && editingHabit.draftStackable ? "checked" : ""}
+                                  ${hasEditTime ? "disabled" : ""}
+                                  class="w-4 h-4 accent-amber-500 rounded ${hasEditTime ? "cursor-not-allowed" : "cursor-pointer"}"
+                                />
+                                <span>累加</span>
+                              </label>
+                            `;
+                          })()}
+                        </div>
                         <div class="flex items-center gap-1.5">
                           <button
                             type="button"
@@ -1565,6 +2083,7 @@
                       <div class="flex items-center gap-2 min-w-0">
                         <span class="text-sm font-medium text-slate-800 truncate">${escapeHtml(habit.label)}</span>
                         <span class="text-xs font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap">⭐ ${base}</span>
+                        ${habit.stackable && !habitHasDeadline(habit) ? `<span class="text-[11px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap">可累加</span>` : ""}
                       </div>
                       <div class="flex items-center gap-1 shrink-0">
                         <button
@@ -1633,24 +2152,87 @@
       const manageRewards =
         appState.rewards.length > 0
           ? appState.rewards
-              .map(
-                (reward) => `
+              .map((reward) => {
+                if (editingRewardId === reward.id) {
+                  return `
+                    <form id="edit-reward-form" data-reward-id="${reward.id}" class="flex flex-col gap-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-300">
+                      <input
+                        type="text"
+                        name="rewardTitle"
+                        value="${escapeHtml(reward.title)}"
+                        maxlength="24"
+                        aria-label="獎品名稱"
+                        class="w-full px-3 py-2 text-sm bg-white border border-amber-200 rounded-xl focus:outline-none focus:border-amber-400"
+                      />
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-2.5">
+                          <label class="flex items-center gap-1 text-xs text-slate-600 bg-white border border-amber-200 rounded-xl px-2.5 py-1.5">
+                            <input
+                              type="number"
+                              name="rewardCost"
+                              min="1"
+                              max="99"
+                              value="${reward.cost}"
+                              aria-label="所需星星數"
+                              class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                            />
+                            <span>⭐</span>
+                          </label>
+                          <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              name="rewardStackable"
+                              ${reward.stackable ? "checked" : ""}
+                              class="w-4 h-4 accent-amber-500 rounded cursor-pointer"
+                            />
+                            <span>累加</span>
+                          </label>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            class="cancel-edit-reward-btn px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-600 rounded-xl hover:bg-slate-100 cursor-pointer"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="submit"
+                            class="px-3.5 py-1.5 text-xs font-semibold bg-amber-500 text-white rounded-xl hover:bg-amber-600 cursor-pointer"
+                          >
+                            儲存
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  `;
+                }
+                return `
                   <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
                     <div class="flex items-center gap-2 min-w-0">
                       <span class="text-lg leading-none">${reward.icon || "🎁"}</span>
                       <span class="text-sm font-medium text-slate-800 truncate">${escapeHtml(reward.title)}</span>
                       <span class="text-xs font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full shrink-0">⭐ ${reward.cost}</span>
+                      ${reward.stackable ? `<span class="text-[11px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap">可累加</span>` : ""}
                     </div>
-                    <button
-                      type="button"
-                      data-reward-id="${reward.id}"
-                      class="delete-reward-btn text-xs font-medium text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg transition shrink-0 cursor-pointer"
-                    >
-                      刪除
-                    </button>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        data-reward-id="${reward.id}"
+                        class="edit-reward-btn text-xs font-medium text-amber-700 hover:bg-amber-50 px-2 py-1 rounded-lg transition cursor-pointer whitespace-nowrap"
+                      >
+                        修改
+                      </button>
+                      <button
+                        type="button"
+                        data-reward-id="${reward.id}"
+                        class="delete-reward-btn text-xs font-medium text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg transition cursor-pointer whitespace-nowrap"
+                      >
+                        刪除
+                      </button>
+                    </div>
                   </div>
-                `
-              )
+                `;
+              })
               .join("")
           : `<p class="text-xs text-slate-400 text-center py-3">目前沒有獎品，在下方新增一個吧！</p>`;
 
@@ -1802,18 +2384,38 @@
               ${scheduleInputs}
 
               <div class="flex items-center justify-between gap-2">
-                <label class="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
-                  <input
-                    type="number"
-                    name="habitStars"
-                    min="1"
-                    max="99"
-                    value="${newHabitDraft.stars || 1}"
-                    aria-label="星星數"
-                    class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
-                  />
-                  <span>⭐</span>
-                </label>
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <label class="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+                    <input
+                      type="number"
+                      name="habitStars"
+                      min="1"
+                      max="99"
+                      value="${newHabitDraft.stars || 1}"
+                      aria-label="星星數"
+                      class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                    />
+                    <span>⭐</span>
+                  </label>
+                  ${(() => {
+                    const hasNewTime =
+                      newHabitScheduleType === "all"
+                        ? Boolean((newHabitDraft.deadline || "").trim())
+                        : Object.values(newHabitDraft.weeklyDeadlines || {}).some((v) => String(v || "").trim());
+                    return `
+                      <label class="habit-stackable-label inline-flex items-center gap-1.5 text-xs font-medium select-none ${hasNewTime ? "text-slate-400 opacity-60 cursor-not-allowed" : "text-slate-700 cursor-pointer"}" title="${hasNewTime ? "有設定目標時間的項目不支援累加功能" : ""}">
+                        <input
+                          type="checkbox"
+                          name="habitStackable"
+                          ${!hasNewTime && newHabitDraft.stackable ? "checked" : ""}
+                          ${hasNewTime ? "disabled" : ""}
+                          class="w-4 h-4 accent-amber-500 rounded ${hasNewTime ? "cursor-not-allowed" : "cursor-pointer"}"
+                        />
+                        <span>累加</span>
+                      </label>
+                    `;
+                  })()}
+                </div>
                 <button
                   type="submit"
                   class="px-4 py-2 text-sm font-medium bg-amber-500 text-white rounded-xl hover:bg-amber-600 active:scale-95 transition shrink-0 cursor-pointer"
@@ -1841,18 +2443,28 @@
                 class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
               />
               <div class="flex items-center justify-between gap-2">
-                <label class="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
-                  <input
-                    type="number"
-                    name="rewardCost"
-                    min="1"
-                    max="99"
-                    value="5"
-                    aria-label="所需星星數"
-                    class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
-                  />
-                  <span>⭐</span>
-                </label>
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <label class="flex items-center gap-1 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+                    <input
+                      type="number"
+                      name="rewardCost"
+                      min="1"
+                      max="99"
+                      value="5"
+                      aria-label="所需星星數"
+                      class="w-10 text-sm font-bold text-slate-900 bg-transparent focus:outline-none text-center"
+                    />
+                    <span>⭐</span>
+                  </label>
+                  <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      name="rewardStackable"
+                      class="w-4 h-4 accent-amber-500 rounded cursor-pointer"
+                    />
+                    <span>累加</span>
+                  </label>
+                </div>
                 <button
                   type="submit"
                   class="px-4 py-2 text-sm font-medium bg-amber-500 text-white rounded-xl hover:bg-amber-600 active:scale-95 transition shrink-0 cursor-pointer"
@@ -1887,10 +2499,50 @@
       appView.innerHTML = `
         <div class="mb-6">
           <h1 class="text-2xl font-bold text-slate-900">⚙️ 設定</h1>
-          <p class="text-sm text-slate-600 mt-0.5">管理家長密碼、Firebase 雲端同步與重置資料。</p>
+          <p class="text-sm text-slate-600 mt-0.5">管理獎牌兌換比例、家長密碼、Firebase 雲端同步與重置資料。</p>
         </div>
 
         <div class="flex flex-col gap-6">
+          <!-- 區塊 0：獎牌兌換星星比例 -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-1">🏅 獎牌兌換星星比例</h2>
+            <p class="text-xs text-slate-500 mb-3">設定小孩用金牌、銀牌兌換星星時可獲得的數量。</p>
+            <form id="medal-rate-form" class="flex flex-wrap items-center justify-between gap-2.5">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <label class="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5">
+                  <span>🥇</span>
+                  <input
+                    type="number"
+                    name="goldStarValue"
+                    min="1"
+                    max="99"
+                    value="${appState.goldStarValue || 5}"
+                    class="w-12 text-center font-bold text-slate-900 bg-transparent focus:outline-none"
+                  />
+                  <span>⭐</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                  <span>🥈</span>
+                  <input
+                    type="number"
+                    name="silverStarValue"
+                    min="1"
+                    max="99"
+                    value="${appState.silverStarValue || 3}"
+                    class="w-12 text-center font-bold text-slate-900 bg-transparent focus:outline-none"
+                  />
+                  <span>⭐</span>
+                </label>
+              </div>
+              <button
+                type="submit"
+                class="px-4 py-1.5 text-xs font-semibold bg-amber-500 text-white rounded-xl hover:bg-amber-600 transition cursor-pointer shrink-0"
+              >
+                儲存比例
+              </button>
+            </form>
+          </section>
+
           <!-- 區塊 4：Firebase 雲端同步與家長密碼 -->
           <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <h2 class="text-base font-bold text-slate-900 mb-1">☁️ 雲端同步與家長密碼</h2>
@@ -2018,6 +2670,13 @@
     }
 
     // 6. 事件監聽
+    if (navShopBtn) {
+      navShopBtn.addEventListener("click", () => {
+        currentView = "shop";
+        render();
+      });
+    }
+
     navHomeBtn.addEventListener("click", () => {
       const wasParent = deviceConfig.deviceMode !== "kid";
       currentView = "home";
@@ -2092,6 +2751,7 @@
         const idx = appState.rewards.findIndex((r) => r.id === action.rewardId);
         if (idx !== -1) {
           const title = appState.rewards[idx].title;
+          if (editingRewardId === action.rewardId) editingRewardId = null;
           appState.rewards.splice(idx, 1);
           saveState();
           render();
@@ -2102,9 +2762,6 @@
 
       if (action.type === "reset-today") {
         appState.kids.forEach((kid) => {
-          const finishedAll =
-            kid.habits.length > 0 && kid.habits.every((h) => h.status === "approved");
-          if (!finishedAll) kid.streak = 0;
           kid.habits.forEach((habit) => {
             habit.status = "todo";
             habit.completedTimeLabel = null;
@@ -2150,7 +2807,8 @@
       if (action.type === "reset-all-stars") {
         appState.kids.forEach((kid) => {
           kid.stars = 0;
-          kid.streak = 0;
+          kid.goldMedals = 0;
+          kid.silverMedals = 0;
           kid.habits.forEach((habit) => {
             habit.status = "todo";
             habit.completedTimeLabel = null;
@@ -2160,7 +2818,11 @@
           });
         });
         appState.starHistory = [];
+        appState.weeklyMedalHistory = [];
+        appState.pendingMedalExchanges = [];
+        appState.lastSettledWeekKey = getPreviousCompletedWeekRange(new Date()).startKey;
         appState.redemptions = [];
+        appState.pendingRedemptions = [];
         appState.carryoverPending = [];
         appState.lastActiveDate = getLocalDateKey(new Date());
         saveState();
@@ -2220,6 +2882,24 @@
         return;
       }
 
+      const habitCountBtn = event.target.closest(".habit-count-btn");
+      if (habitCountBtn) {
+        const { habitId, delta } = habitCountBtn.dataset;
+        const next = Math.max(1, Math.min(99, (habitDraftCounts[habitId] || 1) + parseInt(delta, 10)));
+        habitDraftCounts[habitId] = next;
+        render();
+        return;
+      }
+
+      const rewardCountBtn = event.target.closest(".reward-count-btn");
+      if (rewardCountBtn) {
+        const { rewardId, delta } = rewardCountBtn.dataset;
+        const next = Math.max(1, Math.min(99, (rewardDraftCounts[rewardId] || 1) + parseInt(delta, 10)));
+        rewardDraftCounts[rewardId] = next;
+        render();
+        return;
+      }
+
       const revokeBtn = event.target.closest(".revoke-approved-btn");
       if (revokeBtn) {
         const { kidId, habitId } = revokeBtn.dataset;
@@ -2245,13 +2925,17 @@
         if (kid && habit && habit.status !== "approved") {
           if (habit.status === "todo") {
             const result = calculateHabitStars(habit, new Date());
+            const count = habit.stackable && !habitHasDeadline(habit) ? Math.max(1, Math.min(99, habitDraftCounts[habit.id] || 1)) : 1;
+            const totalStars = result.stars * count;
+            const finalNote = count > 1 ? `${result.note} ×${count}次（共 ${totalStars}⭐）` : result.note;
             habit.status = "pending";
             habit.completedTimeLabel = result.timeLabel;
             habit.completedDate = result.dateKey;
-            habit.pendingStars = result.stars;
-            habit.pendingNote = result.note;
+            habit.pendingCount = count;
+            habit.pendingStars = totalStars;
+            habit.pendingNote = finalNote;
             playTone([523.25], 0.09);
-            showToast(`📩 已通知家長！${result.note}`);
+            showToast(`📩 已通知家長！${finalNote}`);
           } else {
             habit.status = "todo";
             habit.completedTimeLabel = null;
@@ -2277,21 +2961,178 @@
       if (redeemBtn) {
         const reward = appState.rewards.find((r) => r.id === redeemBtn.dataset.rewardId);
         const kid = appState.kids.find((k) => k.id === selectedShopKidId) || appState.kids[0];
-        if (!reward || !kid || kid.stars < reward.cost) return;
+        if (!reward || !kid) return;
+        if (!Array.isArray(appState.pendingRedemptions)) appState.pendingRedemptions = [];
 
-        kid.stars -= reward.cost;
-        appState.redemptions.unshift({
+        const existingIdx = appState.pendingRedemptions.findIndex(
+          (req) => req.kidId === kid.id && req.rewardId === reward.id
+        );
+        if (existingIdx !== -1) {
+          appState.pendingRedemptions.splice(existingIdx, 1);
+          saveState();
+          render();
+          showToast(`已取消 ${kid.name}「${reward.title}」的兌換申請`);
+          return;
+        }
+
+        const count = reward.stackable ? Math.max(1, Math.min(99, rewardDraftCounts[reward.id] || 1)) : 1;
+        const totalCost = reward.cost * count;
+        if (kid.stars < totalCost) return;
+        const now = new Date();
+        const shortDate = `${now.getMonth() + 1}/${now.getDate()}`;
+        const timeLabel = `${shortDate} ${formatTime12h(now.getHours(), now.getMinutes())}`;
+
+        appState.pendingRedemptions.push({
+          id: `rd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          kidId: kid.id,
           kidName: kid.name,
           avatar: kid.avatar,
+          rewardId: reward.id,
           rewardTitle: reward.title,
-          cost: reward.cost
+          count,
+          cost: totalCost,
+          requestedTimeLabel: timeLabel
         });
-        appState.redemptions = appState.redemptions.slice(0, 10);
-        playTone([587.33, 783.99, 987.77], 0.14);
-        fireConfetti();
+        playTone([523.25], 0.09);
         saveState();
         render();
-        showToast(`🎁 ${kid.name} 兌換「${reward.title}」(-${reward.cost}⭐)`);
+        showToast(`📩 已送出「${reward.title}${count > 1 ? ` ×${count}` : ""}」兌換申請（-${totalCost}⭐），等待家長確認後扣點！`);
+        return;
+      }
+
+      const medalExchangeBtn = event.target.closest(".medal-exchange-btn");
+      if (medalExchangeBtn) {
+        const medalType = medalExchangeBtn.dataset.medalType === "silver" ? "silver" : "gold";
+        const kid = appState.kids.find((k) => k.id === selectedShopKidId);
+        if (!kid) return;
+        if (!Array.isArray(appState.pendingMedalExchanges)) appState.pendingMedalExchanges = [];
+        const existingIdx = appState.pendingMedalExchanges.findIndex(
+          (m) => m.kidId === kid.id && m.medalType === medalType
+        );
+        if (existingIdx !== -1) {
+          appState.pendingMedalExchanges.splice(existingIdx, 1);
+          saveState();
+          render();
+          showToast(`已取消「${medalType === "gold" ? "金牌" : "銀牌"}」兌換申請`);
+          return;
+        }
+        const have = medalType === "gold" ? kid.goldMedals || 0 : kid.silverMedals || 0;
+        if (have < 1) return;
+        const starValue = medalType === "gold" ? appState.goldStarValue || 5 : appState.silverStarValue || 3;
+        const now = new Date();
+        const shortDate = `${now.getMonth() + 1}/${now.getDate()}`;
+        appState.pendingMedalExchanges.push({
+          id: `mx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          kidId: kid.id,
+          kidName: kid.name,
+          avatar: kid.avatar,
+          medalType,
+          starValue,
+          requestedTimeLabel: `${shortDate} ${formatTime12h(now.getHours(), now.getMinutes())}`
+        });
+        saveState();
+        render();
+        showToast(`📩 已送出「${medalType === "gold" ? "🥇 金牌" : "🥈 銀牌"}」換 +${starValue}⭐ 申請，等待家長確認！`);
+        return;
+      }
+
+      const approveMedalBtn = event.target.closest(".approve-medal-exchange-btn");
+      if (approveMedalBtn) {
+        const mxId = approveMedalBtn.dataset.medalExchangeId;
+        if (!Array.isArray(appState.pendingMedalExchanges)) appState.pendingMedalExchanges = [];
+        const idx = appState.pendingMedalExchanges.findIndex((m) => m.id === mxId);
+        if (idx !== -1) {
+          const req = appState.pendingMedalExchanges[idx];
+          const kid = appState.kids.find((k) => k.id === req.kidId);
+          if (!kid) return;
+          const isGold = req.medalType === "gold";
+          const have = isGold ? kid.goldMedals || 0 : kid.silverMedals || 0;
+          if (have < 1) {
+            showToast("獎牌數量不足，無法兌換");
+            return;
+          }
+          if (isGold) kid.goldMedals = have - 1;
+          else kid.silverMedals = have - 1;
+          kid.stars += req.starValue;
+          appState.pendingMedalExchanges.splice(idx, 1);
+          const now = new Date();
+          appState.redemptions.unshift({
+            kidName: kid.name,
+            avatar: kid.avatar,
+            rewardTitle: `${isGold ? "🥇金牌" : "🥈銀牌"}兌換 +${req.starValue}⭐`,
+            count: 1,
+            cost: 0,
+            dateLabel: `${now.getMonth() + 1}/${now.getDate()}`
+          });
+          saveState();
+          render();
+          playSuccessTone();
+          triggerConfetti();
+          showToast(`🎉 已確認！${kid.name} 用${isGold ? "金牌" : "銀牌"}換得 +${req.starValue}⭐`);
+        }
+        return;
+      }
+
+      const rejectMedalBtn = event.target.closest(".reject-medal-exchange-btn");
+      if (rejectMedalBtn) {
+        const mxId = rejectMedalBtn.dataset.medalExchangeId;
+        if (!Array.isArray(appState.pendingMedalExchanges)) appState.pendingMedalExchanges = [];
+        const idx = appState.pendingMedalExchanges.findIndex((m) => m.id === mxId);
+        if (idx !== -1) {
+          appState.pendingMedalExchanges.splice(idx, 1);
+          saveState();
+          render();
+          showToast("已退回獎牌兌換申請");
+        }
+        return;
+      }
+
+      const approveRedemptionBtn = event.target.closest(".approve-redemption-btn");
+      if (approveRedemptionBtn) {
+        const reqId = approveRedemptionBtn.dataset.redemptionId;
+        if (!Array.isArray(appState.pendingRedemptions)) appState.pendingRedemptions = [];
+        const idx = appState.pendingRedemptions.findIndex((req) => req.id === reqId);
+        if (idx !== -1) {
+          const req = appState.pendingRedemptions[idx];
+          const kid = appState.kids.find((k) => k.id === req.kidId);
+          if (!kid || kid.stars < req.cost) {
+            showToast("星星不足，無法確認兌換！");
+            return;
+          }
+          const now = new Date();
+          const dateLabel = `${now.getMonth() + 1}/${now.getDate()}`;
+          kid.stars -= req.cost;
+          appState.redemptions.unshift({
+            dateLabel,
+            kidName: kid.name,
+            avatar: kid.avatar,
+            rewardTitle: req.rewardTitle,
+            count: req.count || 1,
+            cost: req.cost
+          });
+          appState.redemptions = appState.redemptions.slice(0, 10);
+          appState.pendingRedemptions.splice(idx, 1);
+          playTone([587.33, 783.99, 987.77], 0.14);
+          fireConfetti();
+          saveState();
+          render();
+          showToast(`🎁 已確認 ${kid.name} 兌換「${req.rewardTitle}」(-${req.cost}⭐)`);
+        }
+        return;
+      }
+
+      const rejectRedemptionBtn = event.target.closest(".reject-redemption-btn");
+      if (rejectRedemptionBtn) {
+        const reqId = rejectRedemptionBtn.dataset.redemptionId;
+        if (!Array.isArray(appState.pendingRedemptions)) appState.pendingRedemptions = [];
+        const idx = appState.pendingRedemptions.findIndex((req) => req.id === reqId);
+        if (idx !== -1) {
+          const req = appState.pendingRedemptions[idx];
+          appState.pendingRedemptions.splice(idx, 1);
+          saveState();
+          render();
+          showToast(`↩️ 已退回 ${req.kidName}「${req.rewardTitle}」兌換申請`);
+        }
         return;
       }
 
@@ -2303,6 +3144,8 @@
           const starsVal = parseInt(form.querySelector('input[name="habitStars"]')?.value, 10);
           if (typeof labelVal === "string") newHabitDraft.label = labelVal;
           if (!Number.isNaN(starsVal) && starsVal >= 1) newHabitDraft.stars = starsVal;
+          const stackEl = form.querySelector('input[name="habitStackable"]');
+          if (stackEl) newHabitDraft.stackable = Boolean(stackEl.checked);
 
           if (newHabitScheduleType === "all") {
             const dlVal = form.querySelector('input[name="habitDeadline"]')?.value?.trim() || "";
@@ -2447,6 +3290,7 @@
             scheduleType: habit.scheduleType === "weekly" ? "weekly" : "all",
             draftLabel: habit.label,
             draftStars: typeof habit.baseStars === "number" ? habit.baseStars : 1,
+            draftStackable: Boolean(habit.stackable),
             draftDeadline: typeof habit.deadline === "string" ? habit.deadline : "",
             draftWeeklyDeadlines:
               habit.weeklyDeadlines && typeof habit.weeklyDeadlines === "object"
@@ -2472,6 +3316,8 @@
           const starsVal = parseInt(form.querySelector('input[name="habitStars"]')?.value, 10);
           if (typeof labelVal === "string") editingHabit.draftLabel = labelVal;
           if (!Number.isNaN(starsVal) && starsVal >= 1) editingHabit.draftStars = starsVal;
+          const stackEl = form.querySelector('input[name="habitStackable"]');
+          if (stackEl) editingHabit.draftStackable = Boolean(stackEl.checked);
 
           if (editingHabit.scheduleType === "all") {
             const dlVal = form.querySelector('input[name="habitDeadline"]')?.value?.trim() || "";
@@ -2544,6 +3390,19 @@
         return;
       }
 
+      const editRewardBtn = event.target.closest(".edit-reward-btn");
+      if (editRewardBtn) {
+        editingRewardId = editRewardBtn.dataset.rewardId;
+        render();
+        return;
+      }
+
+      if (event.target.closest(".cancel-edit-reward-btn")) {
+        editingRewardId = null;
+        render();
+        return;
+      }
+
       const deleteRewardBtn = event.target.closest(".delete-reward-btn");
       if (deleteRewardBtn) {
         const rewardId = deleteRewardBtn.dataset.rewardId;
@@ -2563,6 +3422,7 @@
         parentManageTab = manageTabBtn.dataset.tab === "rewards" ? "rewards" : "habits";
         editingKidId = null;
         editingHabit = null;
+        editingRewardId = null;
         pickingAvatarKidId = null;
         render();
         return;
@@ -2590,6 +3450,38 @@
           "確定要重置今日所有習慣的完成狀態嗎？（未全部達成的連續天數將歸零）",
           "確認重置"
         );
+      }
+    });
+
+    appView.addEventListener("input", (event) => {
+      if (event.target.matches('input[type="time"]')) {
+        const form = event.target.closest(".add-habit-form, .edit-habit-form");
+        if (form) syncHabitStackableState(form, true);
+      }
+    });
+
+    appView.addEventListener("change", (event) => {
+      const habitInput = event.target.closest(".habit-count-input");
+      if (habitInput) {
+        const val = parseInt(habitInput.value, 10);
+        habitDraftCounts[habitInput.dataset.habitId] = Number.isNaN(val) ? 1 : Math.max(1, Math.min(99, val));
+        render();
+        return;
+      }
+      const rewardInput = event.target.closest(".reward-count-input");
+      if (rewardInput) {
+        const val = parseInt(rewardInput.value, 10);
+        rewardDraftCounts[rewardInput.dataset.rewardId] = Number.isNaN(val) ? 1 : Math.max(1, Math.min(99, val));
+        render();
+        return;
+      }
+      if (event.target.matches('input[type="time"]')) {
+        const form = event.target.closest(".add-habit-form, .edit-habit-form");
+        if (form) syncHabitStackableState(form, true);
+      }
+      if (event.target.matches('input[name="habitStackable"]') && event.target.checked) {
+        const form = event.target.closest(".add-habit-form, .edit-habit-form");
+        if (form) syncHabitStackableState(form, true);
       }
     });
 
@@ -2630,19 +3522,25 @@
               id: `h${appState.nextHabitId++}`,
               label,
               baseStars: Number.isNaN(baseStars) || baseStars < 1 ? 1 : baseStars,
+              stackable: !Boolean(deadline || Object.keys(weeklyDeadlines).length > 0) && Boolean(addHabitForm.querySelector('input[name="habitStackable"]')?.checked),
               scheduleType: newHabitScheduleType,
               deadline,
               weeklyDeadlines: { ...weeklyDeadlines },
               status: "todo"
             });
           });
-          newHabitDraft = { label: "", stars: 1, deadline: "", weeklyDeadlines: {} };
+          const hadTimeAndStack =
+            Boolean(deadline || Object.keys(weeklyDeadlines).length > 0) &&
+            Boolean(addHabitForm.querySelector('input[name="habitStackable"]')?.checked);
+          newHabitDraft = { label: "", stars: 1, stackable: false, deadline: "", weeklyDeadlines: {} };
           saveState();
           render();
           showToast(
-            newHabitTarget === "all"
-              ? `✅ 已為三位小孩新增「${label}」！`
-              : `✅ 已新增「${label}」！`
+            hadTimeAndStack
+              ? `✅ 已新增「${label}」（已設定時間，故自動取消累加）`
+              : newHabitTarget === "all"
+                ? `✅ 已為三位小孩新增「${label}」！`
+                : `✅ 已新增「${label}」！`
           );
         }
         return;
@@ -2681,13 +3579,20 @@
         if (habit) {
           habit.label = label;
           habit.baseStars = Number.isNaN(baseStars) || baseStars < 1 ? 1 : baseStars;
+          const editHasTime = Boolean(deadline || Object.keys(weeklyDeadlines).length > 0);
+          const editWantedStack = Boolean(editHabitForm.querySelector('input[name="habitStackable"]')?.checked);
+          habit.stackable = !editHasTime && editWantedStack;
           habit.scheduleType = scheduleType;
           habit.deadline = deadline;
           habit.weeklyDeadlines = weeklyDeadlines;
           editingHabit = null;
           saveState();
           render();
-          showToast(`✅ 已更新「${label}」！`);
+          showToast(
+            editHasTime && editWantedStack
+              ? `✅ 已更新「${label}」（已設定時間，故自動取消累加）`
+              : `✅ 已更新「${label}」！`
+          );
         }
         return;
       }
@@ -2707,6 +3612,25 @@
         return;
       }
 
+      if (event.target.id === "edit-reward-form") {
+        const rewardId = event.target.dataset.rewardId;
+        const reward = appState.rewards.find((r) => r.id === rewardId);
+        const titleInput = event.target.querySelector('input[name="rewardTitle"]');
+        const costInput = event.target.querySelector('input[name="rewardCost"]');
+        const stackInput = event.target.querySelector('input[name="rewardStackable"]');
+        const title = titleInput ? titleInput.value.trim() : "";
+        const cost = costInput ? parseInt(costInput.value, 10) : NaN;
+        if (!reward || !title || Number.isNaN(cost) || cost < 1) return;
+        reward.title = title;
+        reward.cost = cost;
+        reward.stackable = Boolean(stackInput?.checked);
+        editingRewardId = null;
+        saveState();
+        render();
+        showToast(`✅ 已更新獎品「${title}」`);
+        return;
+      }
+
       if (event.target.id === "add-reward-form") {
         const titleInput = event.target.querySelector('input[name="rewardTitle"]');
         const costInput = event.target.querySelector('input[name="rewardCost"]');
@@ -2717,10 +3641,23 @@
           id: `r${appState.nextRewardId++}`,
           title,
           cost,
+          stackable: Boolean(event.target.querySelector('input[name="rewardStackable"]')?.checked),
           icon: "🎁"
         });
         saveState();
         render();
+        return;
+      }
+
+      if (event.target.id === "medal-rate-form") {
+        const gVal = parseInt(event.target.querySelector('input[name="goldStarValue"]').value, 10);
+        const sVal = parseInt(event.target.querySelector('input[name="silverStarValue"]').value, 10);
+        if (Number.isNaN(gVal) || gVal < 1 || Number.isNaN(sVal) || sVal < 1) return;
+        appState.goldStarValue = gVal;
+        appState.silverStarValue = sVal;
+        saveState();
+        render();
+        showToast(`✅ 已更新獎牌兌換比例：🥇=${gVal}⭐、🥈=${sVal}⭐`);
         return;
       }
 
