@@ -310,12 +310,19 @@
                   baseStars: typeof h.baseStars === "number" ? h.baseStars : 1,
                   stackable: Boolean(h.stackable),
                   pendingCount: typeof h.pendingCount === "number" && h.pendingCount >= 1 ? h.pendingCount : 1,
-                  scheduleType: h.scheduleType === "weekly" ? "weekly" : "all",
+                  scheduleType: ["all", "weekly", "holiday", "holiday_eve"].includes(h.scheduleType) ? h.scheduleType : "all",
                   deadline: typeof h.deadline === "string" ? h.deadline : "",
                   weeklyDeadlines:
                     h.weeklyDeadlines && typeof h.weeklyDeadlines === "object"
                       ? h.weeklyDeadlines
                       : {},
+                  holidayDeadlines:
+                    h.holidayDeadlines && typeof h.holidayDeadlines === "object"
+                      ? {
+                          holiday: typeof h.holidayDeadlines.holiday === "string" ? h.holidayDeadlines.holiday : "",
+                          workday: typeof h.holidayDeadlines.workday === "string" ? h.holidayDeadlines.workday : ""
+                        }
+                      : { holiday: "", workday: "" },
                   status: h.status || (h.done ? "approved" : "todo"),
                   completedTimeLabel: h.completedTimeLabel || null,
                   completedDate: typeof h.completedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(h.completedDate) ? h.completedDate : null,
@@ -335,6 +342,7 @@
         nextRewardId: typeof parsed.nextRewardId === "number" ? parsed.nextRewardId : 4,
         redemptions: Array.isArray(parsed.redemptions) ? parsed.redemptions : [],
         approvalHistory: Array.isArray(parsed.approvalHistory) ? parsed.approvalHistory : [],
+        rejectHistory: Array.isArray(parsed.rejectHistory) ? parsed.rejectHistory : [],
         pendingRedemptions: Array.isArray(parsed.pendingRedemptions) ? parsed.pendingRedemptions : [],
         pendingMedalExchanges: Array.isArray(parsed.pendingMedalExchanges) ? parsed.pendingMedalExchanges : [],
         goldStarValue: typeof parsed.goldStarValue === "number" && parsed.goldStarValue >= 1 ? parsed.goldStarValue : 5,
@@ -505,7 +513,7 @@
     let pickingAvatarKidId = null;
     let newHabitScheduleType = "all";
     let newHabitTarget = "single"; // "single" | "all"
-    let newHabitDraft = { label: "", stars: 1, stackable: false, deadline: "", weeklyDeadlines: {} };
+    let newHabitDraft = { label: "", stars: 1, stackable: false, deadline: "", weeklyDeadlines: {}, holidayDeadlines: { holiday: "", workday: "" } };
     const habitDraftCounts = {};
     const rewardDraftCounts = {};
     let chartRange = "daily";
@@ -603,9 +611,75 @@
       return formatTime12h(h, m);
     }
 
+    // 台灣人事行政總處 2026 (115年) 與 2027 (116年) 國定假日與補假（兩年皆無補班日）
+    const TW_HOLIDAYS = new Set([
+      // 2026
+      "2026-01-01",
+      "2026-02-14", "2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-21", "2026-02-22",
+      "2026-02-27", "2026-02-28", "2026-03-01",
+      "2026-04-03", "2026-04-04", "2026-04-05", "2026-04-06",
+      "2026-05-01", "2026-05-02", "2026-05-03",
+      "2026-06-19", "2026-06-20", "2026-06-21",
+      "2026-09-25", "2026-09-26", "2026-09-27", "2026-09-28",
+      "2026-10-09", "2026-10-10", "2026-10-11",
+      "2026-10-24", "2026-10-25", "2026-10-26",
+      "2026-12-25", "2026-12-26", "2026-12-27",
+      // 2027
+      "2027-01-01", "2027-01-02", "2027-01-03",
+      "2027-02-04", "2027-02-05", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09", "2027-02-10",
+      "2027-02-27", "2027-02-28", "2027-03-01",
+      "2027-04-03", "2027-04-04", "2027-04-05", "2027-04-06",
+      "2027-04-30", "2027-05-01", "2027-05-02",
+      "2027-06-09",
+      "2027-09-15",
+      "2027-09-28",
+      "2027-10-09", "2027-10-10", "2027-10-11",
+      "2027-10-23", "2027-10-24", "2027-10-25",
+      "2027-12-24", "2027-12-25", "2027-12-26",
+      "2027-12-31",
+      // 2028 元旦（供 2027-12-31 判斷隔天假日）
+      "2028-01-01"
+    ]);
+
+    function normalizeScheduleType(val) {
+      return ["all", "weekly", "holiday", "holiday_eve"].includes(val) ? val : "all";
+    }
+
+    function isTaiwanHoliday(dateObj = new Date()) {
+      const day = dateObj.getDay();
+      if (day === 0 || day === 6) return true;
+      return TW_HOLIDAYS.has(getLocalDateKey(dateObj));
+    }
+
+    function isTomorrowTaiwanHoliday(dateObj = new Date()) {
+      const tomorrow = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate() + 1);
+      return isTaiwanHoliday(tomorrow);
+    }
+
+    function getDeadlineContextLabel(habit, now = new Date()) {
+      if (!habit) return "";
+      if (habit.scheduleType === "holiday") {
+        return isTaiwanHoliday(now) ? "今日假日" : "今日平日";
+      }
+      if (habit.scheduleType === "holiday_eve") {
+        return isTomorrowTaiwanHoliday(now) ? "隔天假日" : "隔天平日";
+      }
+      return "";
+    }
+
     function getTodayDeadline(habit, now = new Date()) {
       if (habit.scheduleType === "weekly" && habit.weeklyDeadlines) {
         return habit.weeklyDeadlines[String(now.getDay())] || "";
+      }
+      if (habit.scheduleType === "holiday" && habit.holidayDeadlines) {
+        return isTaiwanHoliday(now)
+          ? habit.holidayDeadlines.holiday || ""
+          : habit.holidayDeadlines.workday || "";
+      }
+      if (habit.scheduleType === "holiday_eve" && habit.holidayDeadlines) {
+        return isTomorrowTaiwanHoliday(now)
+          ? habit.holidayDeadlines.holiday || ""
+          : habit.holidayDeadlines.workday || "";
       }
       return habit.deadline || "";
     }
@@ -648,6 +722,13 @@
         return Boolean(
           habit.weeklyDeadlines &&
           Object.values(habit.weeklyDeadlines).some((v) => typeof v === "string" && v.trim())
+        );
+      }
+      if (habit.scheduleType === "holiday" || habit.scheduleType === "holiday_eve") {
+        return Boolean(
+          habit.holidayDeadlines &&
+          ((typeof habit.holidayDeadlines.holiday === "string" && habit.holidayDeadlines.holiday.trim()) ||
+            (typeof habit.holidayDeadlines.workday === "string" && habit.holidayDeadlines.workday.trim()))
         );
       }
       return Boolean(typeof habit.deadline === "string" && habit.deadline.trim());
@@ -913,8 +994,8 @@
       const timeLabel = `${shortDate} ${formatTime12h(now.getHours(), now.getMinutes())}`;
       appState.approvalHistory.unshift({
         id: `ah_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        timeLabel,
-        ...entry
+        ...entry,
+        timeLabel: entry.timeLabel || timeLabel
       });
       const counts = {};
       appState.approvalHistory = appState.approvalHistory.filter((item) => {
@@ -922,6 +1003,19 @@
         counts[key] = (counts[key] || 0) + 1;
         return counts[key] <= 10;
       });
+    }
+
+    function recordRejectHistory(entry) {
+      if (!Array.isArray(appState.rejectHistory)) appState.rejectHistory = [];
+      const now = new Date();
+      const shortDate = `${now.getMonth() + 1}/${now.getDate()}`;
+      const fallbackLabel = `${shortDate} ${formatTime12h(now.getHours(), now.getMinutes())}`;
+      appState.rejectHistory.unshift({
+        id: `rj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        ...entry,
+        timeLabel: entry.timeLabel || fallbackLabel
+      });
+      appState.rejectHistory = appState.rejectHistory.slice(0, 10);
     }
 
     function recordStarHistory(kidId, amount, dateOrKey = new Date()) {
@@ -1287,8 +1381,9 @@
                 const base = typeof habit.baseStars === "number" ? habit.baseStars : 1;
                 const todayDeadline = getTodayDeadline(habit, now);
                 const deadline12h = formatDeadline12h(todayDeadline);
+                const deadlineCtx = getDeadlineContextLabel(habit, now);
                 const deadlineBadge = deadline12h
-                  ? `<span class="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">⏰ ${escapeHtml(deadline12h)} 前</span>`
+                  ? `<span class="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">⏰ ${deadlineCtx ? escapeHtml(deadlineCtx) + " " : ""}${escapeHtml(deadline12h)} 前</span>`
                   : "";
 
                 if (habit.status === "approved") {
@@ -1993,6 +2088,20 @@
                   if (summary) {
                     scheduleBadge = `<span class="text-xs text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">⏰ ${escapeHtml(summary)}</span>`;
                   }
+                } else if (habit.scheduleType === "holiday" && habit.holidayDeadlines) {
+                  const parts = [];
+                  if (habit.holidayDeadlines.holiday) parts.push(`假日 ${habit.holidayDeadlines.holiday}`);
+                  if (habit.holidayDeadlines.workday) parts.push(`平日 ${habit.holidayDeadlines.workday}`);
+                  if (parts.length > 0) {
+                    scheduleBadge = `<span class="text-xs text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">⏰ ${escapeHtml(parts.join(" / "))}</span>`;
+                  }
+                } else if (habit.scheduleType === "holiday_eve" && habit.holidayDeadlines) {
+                  const parts = [];
+                  if (habit.holidayDeadlines.holiday) parts.push(`隔天假 ${habit.holidayDeadlines.holiday}`);
+                  if (habit.holidayDeadlines.workday) parts.push(`隔天平 ${habit.holidayDeadlines.workday}`);
+                  if (parts.length > 0) {
+                    scheduleBadge = `<span class="text-xs text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">⏰ ${escapeHtml(parts.join(" / "))}</span>`;
+                  }
                 } else if (habit.deadline) {
                   const d12 = formatDeadline12h(habit.deadline);
                   scheduleBadge = `<span class="text-xs text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full whitespace-nowrap">⏰ 每天 ${escapeHtml(d12)} 前（${escapeHtml(habit.deadline)}）</span>`;
@@ -2004,7 +2113,7 @@
                   editingHabit.habitId === habit.id;
 
                 if (isEditingThis) {
-                  const editScheduleType = editingHabit.scheduleType || "all";
+                  const editScheduleType = normalizeScheduleType(editingHabit.scheduleType);
                   const draftLabel =
                     typeof editingHabit.draftLabel === "string" ? editingHabit.draftLabel : habit.label;
                   const draftStars =
@@ -2018,40 +2127,78 @@
                     typeof editingHabit.draftWeeklyDeadlines === "object"
                       ? editingHabit.draftWeeklyDeadlines
                       : habit.weeklyDeadlines || {};
+                  const draftHoliday =
+                    editingHabit.draftHolidayDeadlines &&
+                    typeof editingHabit.draftHolidayDeadlines === "object"
+                      ? editingHabit.draftHolidayDeadlines
+                      : habit.holidayDeadlines || { holiday: "", workday: "" };
 
-                  const editScheduleInputs =
-                    editScheduleType === "all"
-                      ? `
-                        <label class="flex items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2">
-                          <span>每天目標時間（選填）</span>
-                          <input
-                            type="time"
-                            name="habitDeadline"
-                            value="${escapeHtml(draftDeadline)}"
-                            aria-label="修改每天目標時間"
-                            class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
-                          />
-                        </label>
-                      `
-                      : `
-                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-xl bg-white border border-slate-200">
-                          ${WEEKDAYS.map((w) => {
-                            const wVal = draftWeekly[String(w.day)] || "";
-                            return `
-                              <label class="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-700">
-                                <span class="font-semibold shrink-0">${w.short}</span>
-                                <input
-                                  type="time"
-                                  name="weekday_${w.day}"
-                                  value="${escapeHtml(wVal)}"
-                                  aria-label="修改${w.short}目標時間"
-                                  class="text-xs font-medium text-slate-900 bg-transparent focus:outline-none"
-                                />
-                              </label>
-                            `;
-                          }).join("")}
+                  const todayIsHol = isTaiwanHoliday(new Date());
+                  const tmrIsHol = isTomorrowTaiwanHoliday(new Date());
+                  let editScheduleInputs = "";
+                  if (editScheduleType === "all") {
+                    editScheduleInputs = `
+                      <label class="flex items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2">
+                        <span>每天目標時間（選填）</span>
+                        <input
+                          type="time"
+                          name="habitDeadline"
+                          value="${escapeHtml(draftDeadline)}"
+                          aria-label="修改每天目標時間"
+                          class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+                        />
+                      </label>
+                    `;
+                  } else if (editScheduleType === "weekly") {
+                    editScheduleInputs = `
+                      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-xl bg-white border border-slate-200">
+                        ${WEEKDAYS.map((w) => {
+                          const wVal = draftWeekly[String(w.day)] || "";
+                          return `
+                            <label class="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-700">
+                              <span class="font-semibold shrink-0">${w.short}</span>
+                              <input
+                                type="time"
+                                name="weekday_${w.day}"
+                                value="${escapeHtml(wVal)}"
+                                aria-label="修改${w.short}目標時間"
+                                class="text-xs font-medium text-slate-900 bg-transparent focus:outline-none"
+                              />
+                            </label>
+                          `;
+                        }).join("")}
+                      </div>
+                    `;
+                  } else {
+                    const isEve = editScheduleType === "holiday_eve";
+                    editScheduleInputs = `
+                      <div class="flex flex-col gap-1.5 p-2.5 rounded-xl bg-white border border-slate-200">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label class="flex items-center justify-between gap-2 bg-rose-50/60 border border-rose-200 rounded-lg px-2.5 py-2 text-xs text-rose-800">
+                            <span class="font-semibold shrink-0">${isEve ? "隔天假日" : "今日假日"}</span>
+                            <input
+                              type="time"
+                              name="holidayTime"
+                              value="${escapeHtml(draftHoliday.holiday || "")}"
+                              aria-label="${isEve ? "修改隔天假日目標時間" : "修改今日假日目標時間"}"
+                              class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+                            />
+                          </label>
+                          <label class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-xs text-slate-700">
+                            <span class="font-semibold shrink-0">${isEve ? "隔天平日" : "今日平日"}</span>
+                            <input
+                              type="time"
+                              name="workdayTime"
+                              value="${escapeHtml(draftHoliday.workday || "")}"
+                              aria-label="${isEve ? "修改隔天平日目標時間" : "修改今日平日目標時間"}"
+                              class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+                            />
+                          </label>
                         </div>
-                      `;
+                        <p class="text-[11px] text-slate-400">依台灣 2026–2027 國定假日與補假（無補班）｜今天：${todayIsHol ? "假日" : "平日"}、明天：${tmrIsHol ? "假日" : "平日"}</p>
+                      </div>
+                    `;
+                  }
 
                   return `
                     <form
@@ -2068,31 +2215,51 @@
                         class="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
                       />
 
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="inline-flex rounded-xl bg-white border border-slate-200 p-0.5">
-                          <button
-                            type="button"
-                            data-schedule-type="all"
-                            class="edit-schedule-type-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                              editScheduleType === "all"
-                                ? "bg-amber-500 text-white"
-                                : "text-slate-600 hover:text-slate-900"
-                            }"
-                          >
-                            全部統一時間
-                          </button>
-                          <button
-                            type="button"
-                            data-schedule-type="weekly"
-                            class="edit-schedule-type-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                              editScheduleType === "weekly"
-                                ? "bg-amber-500 text-white"
-                                : "text-slate-600 hover:text-slate-900"
-                            }"
-                          >
-                            分星期一～日設定
-                          </button>
-                        </div>
+                      <div class="grid grid-cols-2 sm:inline-flex gap-1 rounded-xl bg-white border border-slate-200 p-1">
+                        <button
+                          type="button"
+                          data-schedule-type="all"
+                          class="edit-schedule-type-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                            editScheduleType === "all"
+                              ? "bg-amber-500 text-white"
+                              : "text-slate-600"
+                          }"
+                        >
+                          全部統一
+                        </button>
+                        <button
+                          type="button"
+                          data-schedule-type="weekly"
+                          class="edit-schedule-type-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                            editScheduleType === "weekly"
+                              ? "bg-amber-500 text-white"
+                              : "text-slate-600"
+                          }"
+                        >
+                          分星期設定
+                        </button>
+                        <button
+                          type="button"
+                          data-schedule-type="holiday"
+                          class="edit-schedule-type-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                            editScheduleType === "holiday"
+                              ? "bg-amber-500 text-white"
+                              : "text-slate-600"
+                          }"
+                        >
+                          當天假/平日
+                        </button>
+                        <button
+                          type="button"
+                          data-schedule-type="holiday_eve"
+                          class="edit-schedule-type-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                            editScheduleType === "holiday_eve"
+                              ? "bg-amber-500 text-white"
+                              : "text-slate-600"
+                          }"
+                        >
+                          隔天假/平日
+                        </button>
                       </div>
 
                       ${editScheduleInputs}
@@ -2115,7 +2282,12 @@
                             const hasEditTime =
                               editScheduleType === "all"
                                 ? Boolean((draftDeadline || "").trim())
-                                : Object.values(draftWeekly || {}).some((v) => String(v || "").trim());
+                                : editScheduleType === "weekly"
+                                  ? Object.values(draftWeekly || {}).some((v) => String(v || "").trim())
+                                  : Boolean(
+                                      (draftHoliday.holiday || "").trim() ||
+                                      (draftHoliday.workday || "").trim()
+                                    );
                             return `
                               <label class="habit-stackable-label inline-flex items-center gap-1.5 text-xs font-medium select-none ${hasEditTime ? "text-slate-400 opacity-60 cursor-not-allowed" : "text-slate-700 cursor-pointer"}" title="${hasEditTime ? "有設定目標時間的項目不支援累加功能" : ""}">
                                 <input
@@ -2214,42 +2386,79 @@
               .join("")
           : `<p class="text-xs text-slate-400 text-center py-3">這位小孩目前沒有習慣，在下方新增一個吧！</p>`;
 
-      const scheduleInputs =
-        newHabitScheduleType === "all"
-          ? `
-            <label class="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-              <span>每天目標時間（選填）</span>
-              <input
-                type="time"
-                name="habitDeadline"
-                value="${escapeHtml(newHabitDraft.deadline || "")}"
-                aria-label="每天目標時間"
-                class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
-              />
-            </label>
-          `
-          : `
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-              ${WEEKDAYS.map((w) => {
-                const wVal =
-                  newHabitDraft.weeklyDeadlines && newHabitDraft.weeklyDeadlines[String(w.day)]
-                    ? newHabitDraft.weeklyDeadlines[String(w.day)]
-                    : "";
-                return `
-                  <label class="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700">
-                    <span class="font-semibold shrink-0">${w.short}</span>
-                    <input
-                      type="time"
-                      name="weekday_${w.day}"
-                      value="${escapeHtml(wVal)}"
-                      aria-label="${w.short}目標時間"
-                      class="text-xs font-medium text-slate-900 bg-transparent focus:outline-none"
-                    />
-                  </label>
-                `;
-              }).join("")}
+      const newTodayIsHol = isTaiwanHoliday(new Date());
+      const newTmrIsHol = isTomorrowTaiwanHoliday(new Date());
+      const newHolidayDraft =
+        newHabitDraft.holidayDeadlines && typeof newHabitDraft.holidayDeadlines === "object"
+          ? newHabitDraft.holidayDeadlines
+          : { holiday: "", workday: "" };
+      let scheduleInputs = "";
+      if (newHabitScheduleType === "all") {
+        scheduleInputs = `
+          <label class="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+            <span>每天目標時間（選填）</span>
+            <input
+              type="time"
+              name="habitDeadline"
+              value="${escapeHtml(newHabitDraft.deadline || "")}"
+              aria-label="每天目標時間"
+              class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+            />
+          </label>
+        `;
+      } else if (newHabitScheduleType === "weekly") {
+        scheduleInputs = `
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            ${WEEKDAYS.map((w) => {
+              const wVal =
+                newHabitDraft.weeklyDeadlines && newHabitDraft.weeklyDeadlines[String(w.day)]
+                  ? newHabitDraft.weeklyDeadlines[String(w.day)]
+                  : "";
+              return `
+                <label class="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700">
+                  <span class="font-semibold shrink-0">${w.short}</span>
+                  <input
+                    type="time"
+                    name="weekday_${w.day}"
+                    value="${escapeHtml(wVal)}"
+                    aria-label="${w.short}目標時間"
+                    class="text-xs font-medium text-slate-900 bg-transparent focus:outline-none"
+                  />
+                </label>
+              `;
+            }).join("")}
+          </div>
+        `;
+      } else {
+        const isEve = newHabitScheduleType === "holiday_eve";
+        scheduleInputs = `
+          <div class="flex flex-col gap-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label class="flex items-center justify-between gap-2 bg-rose-50/60 border border-rose-200 rounded-lg px-2.5 py-2 text-xs text-rose-800">
+                <span class="font-semibold shrink-0">${isEve ? "隔天假日" : "今日假日"}</span>
+                <input
+                  type="time"
+                  name="holidayTime"
+                  value="${escapeHtml(newHolidayDraft.holiday || "")}"
+                  aria-label="${isEve ? "隔天假日目標時間" : "今日假日目標時間"}"
+                  class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+                />
+              </label>
+              <label class="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs text-slate-700">
+                <span class="font-semibold shrink-0">${isEve ? "隔天平日" : "今日平日"}</span>
+                <input
+                  type="time"
+                  name="workdayTime"
+                  value="${escapeHtml(newHolidayDraft.workday || "")}"
+                  aria-label="${isEve ? "隔天平日目標時間" : "今日平日目標時間"}"
+                  class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+                />
+              </label>
             </div>
-          `;
+            <p class="text-[11px] text-slate-400">依台灣 2026–2027 國定假日與補假（無補班）｜今天：${newTodayIsHol ? "假日" : "平日"}、明天：${newTmrIsHol ? "假日" : "平日"}</p>
+          </div>
+        `;
+      }
 
       const manageRewards =
         appState.rewards.length > 0
@@ -2463,31 +2672,51 @@
                 class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
               />
 
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="inline-flex rounded-xl bg-slate-100 p-1">
-                  <button
-                    type="button"
-                    data-schedule-type="all"
-                    class="schedule-type-btn px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                      newHabitScheduleType === "all"
-                        ? "bg-white text-slate-900 shadow-sm"
-                        : "text-slate-600 hover:text-slate-900"
-                    }"
-                  >
-                    全部統一時間
-                  </button>
-                  <button
-                    type="button"
-                    data-schedule-type="weekly"
-                    class="schedule-type-btn px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                      newHabitScheduleType === "weekly"
-                        ? "bg-white text-slate-900 shadow-sm"
-                        : "text-slate-600 hover:text-slate-900"
-                    }"
-                  >
-                    分星期一～日設定
-                  </button>
-                </div>
+              <div class="grid grid-cols-2 sm:inline-flex gap-1 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  data-schedule-type="all"
+                  class="schedule-type-btn px-2.5 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                    newHabitScheduleType === "all"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600"
+                  }"
+                >
+                  全部統一
+                </button>
+                <button
+                  type="button"
+                  data-schedule-type="weekly"
+                  class="schedule-type-btn px-2.5 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                    newHabitScheduleType === "weekly"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600"
+                  }"
+                >
+                  分星期設定
+                </button>
+                <button
+                  type="button"
+                  data-schedule-type="holiday"
+                  class="schedule-type-btn px-2.5 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                    newHabitScheduleType === "holiday"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600"
+                  }"
+                >
+                  當天假/平日
+                </button>
+                <button
+                  type="button"
+                  data-schedule-type="holiday_eve"
+                  class="schedule-type-btn px-2.5 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                    newHabitScheduleType === "holiday_eve"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600"
+                  }"
+                >
+                  隔天假/平日
+                </button>
               </div>
 
               ${scheduleInputs}
@@ -2510,7 +2739,12 @@
                     const hasNewTime =
                       newHabitScheduleType === "all"
                         ? Boolean((newHabitDraft.deadline || "").trim())
-                        : Object.values(newHabitDraft.weeklyDeadlines || {}).some((v) => String(v || "").trim());
+                        : newHabitScheduleType === "weekly"
+                          ? Object.values(newHabitDraft.weeklyDeadlines || {}).some((v) => String(v || "").trim())
+                          : Boolean(
+                              (newHolidayDraft.holiday || "").trim() ||
+                              (newHolidayDraft.workday || "").trim()
+                            );
                     return `
                       <label class="habit-stackable-label inline-flex items-center gap-1.5 text-xs font-medium select-none ${hasNewTime ? "text-slate-400 opacity-60 cursor-not-allowed" : "text-slate-700 cursor-pointer"}" title="${hasNewTime ? "有設定目標時間的項目不支援累加功能" : ""}">
                         <input
@@ -2758,6 +2992,47 @@
               </button>
             </div>
           </section>
+
+          <!-- 區塊 6：最近 10 筆退回紀錄 -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-1">↩️ 最近 10 筆退回紀錄</h2>
+            <p class="text-xs text-slate-500 mb-3">家長按下退回的項目紀錄，時間為小孩回報／申請時間。</p>
+            ${(() => {
+              const list = (Array.isArray(appState.rejectHistory) ? appState.rejectHistory : []).slice(0, 10);
+              if (list.length === 0) {
+                return `<p class="text-xs text-slate-400">目前沒有退回紀錄。</p>`;
+              }
+              return `
+                <ul class="flex flex-col gap-2">
+                  ${list
+                    .map((item) => {
+                      const typeLabel =
+                        item.type === "reward" ? "兌換" : item.type === "medal" ? "獎牌" : "習慣";
+                      const badgeClass =
+                        item.type === "reward"
+                          ? "bg-amber-100 text-amber-800"
+                          : item.type === "medal"
+                            ? "bg-indigo-100 text-indigo-800"
+                            : "bg-rose-100 text-rose-800";
+                      const kid = item.kidId ? appState.kids.find((k) => k.id === item.kidId) : null;
+                      const kidName = kid ? kid.name : item.kidName || "";
+                      const countText = item.count > 1 ? ` ×${item.count}` : "";
+                      return `
+                        <li class="flex flex-wrap items-center justify-between gap-2 text-xs bg-rose-50/70 text-rose-950 border border-rose-200 rounded-xl px-3 py-2">
+                          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span class="px-1.5 py-0.5 rounded-md font-semibold text-[11px] ${badgeClass}">${typeLabel}</span>
+                            <span class="font-semibold">${escapeHtml(kidName)}</span>
+                            <span class="text-slate-700">${escapeHtml(item.title || "")}${countText}</span>
+                          </div>
+                          <span class="text-[11px] font-medium text-rose-700 whitespace-nowrap">${escapeHtml(item.timeLabel || "")}</span>
+                        </li>
+                      `;
+                    })
+                    .join("")}
+                </ul>
+              `;
+            })()}
+          </section>
         </div>
       `;
 
@@ -2932,6 +3207,7 @@
         appState.lastSettledWeekKey = getPreviousCompletedWeekRange(new Date()).startKey;
         appState.redemptions = [];
         appState.approvalHistory = [];
+        appState.rejectHistory = [];
         appState.pendingRedemptions = [];
         appState.carryoverPending = [];
         appState.lastActiveDate = getLocalDateKey(new Date());
@@ -3180,6 +3456,8 @@
           kid.stars += req.starValue;
           appState.pendingMedalExchanges.splice(idx, 1);
           const now = new Date();
+          const fallbackLabel = `${now.getMonth() + 1}/${now.getDate()} ${formatTime12h(now.getHours(), now.getMinutes())}`;
+          const appliedTimeLabel = req.requestedTimeLabel || fallbackLabel;
           recordRedemption({
             kidId: kid.id,
             kidName: kid.name,
@@ -3187,7 +3465,7 @@
             rewardTitle: `${isGold ? "🥇金牌" : "🥈銀牌"}兌換 +${req.starValue}⭐`,
             count: 1,
             cost: 0,
-            dateLabel: `${now.getMonth() + 1}/${now.getDate()} ${formatTime12h(now.getHours(), now.getMinutes())}`
+            dateLabel: appliedTimeLabel
           });
           recordApprovalHistory({
             kidId: kid.id,
@@ -3196,6 +3474,7 @@
             type: "medal",
             title: `${isGold ? "🥇金牌" : "🥈銀牌"}兌換星星`,
             starsDelta: req.starValue,
+            timeLabel: appliedTimeLabel,
             note: "獎牌換星"
           });
           playTone([587.33, 783.99, 987.77], 0.14);
@@ -3213,6 +3492,15 @@
         if (!Array.isArray(appState.pendingMedalExchanges)) appState.pendingMedalExchanges = [];
         const idx = appState.pendingMedalExchanges.findIndex((m) => m.id === mxId);
         if (idx !== -1) {
+          const req = appState.pendingMedalExchanges[idx];
+          recordRejectHistory({
+            kidId: req.kidId,
+            kidName: req.kidName,
+            type: "medal",
+            title: req.medalType === "gold" ? "金牌換星星" : "銀牌換星星",
+            count: 1,
+            timeLabel: req.requestedTimeLabel || undefined
+          });
           appState.pendingMedalExchanges.splice(idx, 1);
           saveState();
           render();
@@ -3234,7 +3522,8 @@
             return;
           }
           const now = new Date();
-          const dateLabel = `${now.getMonth() + 1}/${now.getDate()} ${formatTime12h(now.getHours(), now.getMinutes())}`;
+          const fallbackLabel = `${now.getMonth() + 1}/${now.getDate()} ${formatTime12h(now.getHours(), now.getMinutes())}`;
+          const dateLabel = req.requestedTimeLabel || fallbackLabel;
           kid.stars -= req.cost;
           recordRedemption({
             kidId: kid.id,
@@ -3252,6 +3541,7 @@
             type: "redemption",
             title: `${req.rewardTitle}${(req.count || 1) > 1 ? ` ×${req.count}` : ""}`,
             starsDelta: -req.cost,
+            timeLabel: dateLabel,
             note: "商店兌換"
           });
           appState.pendingRedemptions.splice(idx, 1);
@@ -3271,6 +3561,14 @@
         const idx = appState.pendingRedemptions.findIndex((req) => req.id === reqId);
         if (idx !== -1) {
           const req = appState.pendingRedemptions[idx];
+          recordRejectHistory({
+            kidId: req.kidId,
+            kidName: req.kidName,
+            type: "reward",
+            title: req.rewardTitle,
+            count: req.count || 1,
+            timeLabel: req.requestedTimeLabel || undefined
+          });
           appState.pendingRedemptions.splice(idx, 1);
           saveState();
           render();
@@ -3293,22 +3591,31 @@
           if (newHabitScheduleType === "all") {
             const dlVal = form.querySelector('input[name="habitDeadline"]')?.value?.trim() || "";
             newHabitDraft.deadline = dlVal;
-          } else {
+          } else if (newHabitScheduleType === "weekly") {
             WEEKDAYS.forEach((w) => {
               const wInput = form.querySelector(`input[name="weekday_${w.day}"]`);
               if (wInput) {
                 newHabitDraft.weeklyDeadlines[String(w.day)] = wInput.value.trim();
               }
             });
+          } else {
+            if (!newHabitDraft.holidayDeadlines) newHabitDraft.holidayDeadlines = { holiday: "", workday: "" };
+            newHabitDraft.holidayDeadlines.holiday = form.querySelector('input[name="holidayTime"]')?.value?.trim() || "";
+            newHabitDraft.holidayDeadlines.workday = form.querySelector('input[name="workdayTime"]')?.value?.trim() || "";
           }
         }
-        const nextType = scheduleTypeBtn.dataset.scheduleType === "weekly" ? "weekly" : "all";
+        const nextType = normalizeScheduleType(scheduleTypeBtn.dataset.scheduleType);
         if (nextType === "weekly" && newHabitDraft.deadline) {
           WEEKDAYS.forEach((w) => {
             if (!newHabitDraft.weeklyDeadlines[String(w.day)]) {
               newHabitDraft.weeklyDeadlines[String(w.day)] = newHabitDraft.deadline;
             }
           });
+        }
+        if ((nextType === "holiday" || nextType === "holiday_eve") && newHabitDraft.deadline) {
+          if (!newHabitDraft.holidayDeadlines) newHabitDraft.holidayDeadlines = { holiday: "", workday: "" };
+          if (!newHabitDraft.holidayDeadlines.holiday) newHabitDraft.holidayDeadlines.holiday = newHabitDraft.deadline;
+          if (!newHabitDraft.holidayDeadlines.workday) newHabitDraft.holidayDeadlines.workday = newHabitDraft.deadline;
         }
         newHabitScheduleType = nextType;
         render();
@@ -3337,6 +3644,7 @@
                 title: item.habitLabel,
                 count: item.pendingCount || 1,
                 starsDelta: awarded,
+                timeLabel: item.completedTimeLabel || formatShortDate(creditDate),
                 note: `跨日補確認（計入 ${formatShortDate(creditDate)}）`
               });
             }
@@ -3374,6 +3682,7 @@
             title: habit.label,
             count: habit.pendingCount || 1,
             starsDelta: awarded,
+            timeLabel: habit.completedTimeLabel || undefined,
             note: habit.pendingNote || `獲得 +${awarded}⭐`
           });
           playTone([523.25, 659.25], 0.1);
@@ -3400,6 +3709,14 @@
           const idx = appState.carryoverPending.findIndex((c) => c.id === carryoverId);
           if (idx !== -1) {
             const item = appState.carryoverPending[idx];
+            recordRejectHistory({
+              kidId: item.kidId,
+              kidName: item.kidName,
+              type: "habit",
+              title: item.habitLabel,
+              count: item.pendingCount || 1,
+              timeLabel: item.completedTimeLabel || formatShortDate(item.completedDate)
+            });
             appState.carryoverPending.splice(idx, 1);
             saveState();
             render();
@@ -3412,6 +3729,14 @@
         const kid = appState.kids.find((k) => k.id === kidId);
         const habit = kid?.habits.find((h) => h.id === habitId);
         if (kid && habit && habit.status === "pending") {
+          recordRejectHistory({
+            kidId: kid.id,
+            kidName: kid.name,
+            type: "habit",
+            title: habit.label,
+            count: habit.pendingCount || 1,
+            timeLabel: habit.completedTimeLabel || undefined
+          });
           habit.status = "todo";
           habit.completedTimeLabel = null;
           habit.completedDate = null;
@@ -3450,7 +3775,7 @@
           editingHabit = {
             kidId,
             habitId,
-            scheduleType: habit.scheduleType === "weekly" ? "weekly" : "all",
+            scheduleType: normalizeScheduleType(habit.scheduleType),
             draftLabel: habit.label,
             draftStars: typeof habit.baseStars === "number" ? habit.baseStars : 1,
             draftStackable: Boolean(habit.stackable),
@@ -3458,7 +3783,14 @@
             draftWeeklyDeadlines:
               habit.weeklyDeadlines && typeof habit.weeklyDeadlines === "object"
                 ? { ...habit.weeklyDeadlines }
-                : {}
+                : {},
+            draftHolidayDeadlines:
+              habit.holidayDeadlines && typeof habit.holidayDeadlines === "object"
+                ? {
+                    holiday: typeof habit.holidayDeadlines.holiday === "string" ? habit.holidayDeadlines.holiday : "",
+                    workday: typeof habit.holidayDeadlines.workday === "string" ? habit.holidayDeadlines.workday : ""
+                  }
+                : { holiday: "", workday: "" }
           };
           render();
         }
@@ -3485,7 +3817,7 @@
           if (editingHabit.scheduleType === "all") {
             const dlVal = form.querySelector('input[name="habitDeadline"]')?.value?.trim() || "";
             editingHabit.draftDeadline = dlVal;
-          } else {
+          } else if (editingHabit.scheduleType === "weekly") {
             if (!editingHabit.draftWeeklyDeadlines) editingHabit.draftWeeklyDeadlines = {};
             WEEKDAYS.forEach((w) => {
               const wInput = form.querySelector(`input[name="weekday_${w.day}"]`);
@@ -3493,9 +3825,13 @@
                 editingHabit.draftWeeklyDeadlines[String(w.day)] = wInput.value.trim();
               }
             });
+          } else {
+            if (!editingHabit.draftHolidayDeadlines) editingHabit.draftHolidayDeadlines = { holiday: "", workday: "" };
+            editingHabit.draftHolidayDeadlines.holiday = form.querySelector('input[name="holidayTime"]')?.value?.trim() || "";
+            editingHabit.draftHolidayDeadlines.workday = form.querySelector('input[name="workdayTime"]')?.value?.trim() || "";
           }
         }
-        const nextType = editScheduleTypeBtn.dataset.scheduleType === "weekly" ? "weekly" : "all";
+        const nextType = normalizeScheduleType(editScheduleTypeBtn.dataset.scheduleType);
         if (nextType === "weekly" && editingHabit.draftDeadline) {
           if (!editingHabit.draftWeeklyDeadlines) editingHabit.draftWeeklyDeadlines = {};
           WEEKDAYS.forEach((w) => {
@@ -3503,6 +3839,11 @@
               editingHabit.draftWeeklyDeadlines[String(w.day)] = editingHabit.draftDeadline;
             }
           });
+        }
+        if ((nextType === "holiday" || nextType === "holiday_eve") && editingHabit.draftDeadline) {
+          if (!editingHabit.draftHolidayDeadlines) editingHabit.draftHolidayDeadlines = { holiday: "", workday: "" };
+          if (!editingHabit.draftHolidayDeadlines.holiday) editingHabit.draftHolidayDeadlines.holiday = editingHabit.draftDeadline;
+          if (!editingHabit.draftHolidayDeadlines.workday) editingHabit.draftHolidayDeadlines.workday = editingHabit.draftDeadline;
         }
         editingHabit.scheduleType = nextType;
         render();
@@ -3662,17 +4003,29 @@
 
         let deadline = "";
         const weeklyDeadlines = {};
+        const holidayDeadlines = { holiday: "", workday: "" };
         if (newHabitScheduleType === "all") {
           const deadlineInput = addHabitForm.querySelector('input[name="habitDeadline"]');
           deadline = deadlineInput ? deadlineInput.value.trim() : "";
-        } else {
+        } else if (newHabitScheduleType === "weekly") {
           WEEKDAYS.forEach((w) => {
             const input = addHabitForm.querySelector(`input[name="weekday_${w.day}"]`);
             if (input && input.value.trim()) {
               weeklyDeadlines[String(w.day)] = input.value.trim();
             }
           });
+        } else {
+          holidayDeadlines.holiday = addHabitForm.querySelector('input[name="holidayTime"]')?.value?.trim() || "";
+          holidayDeadlines.workday = addHabitForm.querySelector('input[name="workdayTime"]')?.value?.trim() || "";
         }
+
+        const addHasTime = Boolean(
+          deadline ||
+          Object.keys(weeklyDeadlines).length > 0 ||
+          holidayDeadlines.holiday ||
+          holidayDeadlines.workday
+        );
+        const addWantedStack = Boolean(addHabitForm.querySelector('input[name="habitStackable"]')?.checked);
 
         const targetKids =
           newHabitTarget === "all"
@@ -3685,17 +4038,16 @@
               id: `h${appState.nextHabitId++}`,
               label,
               baseStars: Number.isNaN(baseStars) || baseStars < 1 ? 1 : baseStars,
-              stackable: !Boolean(deadline || Object.keys(weeklyDeadlines).length > 0) && Boolean(addHabitForm.querySelector('input[name="habitStackable"]')?.checked),
+              stackable: !addHasTime && addWantedStack,
               scheduleType: newHabitScheduleType,
               deadline,
               weeklyDeadlines: { ...weeklyDeadlines },
+              holidayDeadlines: { ...holidayDeadlines },
               status: "todo"
             });
           });
-          const hadTimeAndStack =
-            Boolean(deadline || Object.keys(weeklyDeadlines).length > 0) &&
-            Boolean(addHabitForm.querySelector('input[name="habitStackable"]')?.checked);
-          newHabitDraft = { label: "", stars: 1, stackable: false, deadline: "", weeklyDeadlines: {} };
+          const hadTimeAndStack = addHasTime && addWantedStack;
+          newHabitDraft = { label: "", stars: 1, stackable: false, deadline: "", weeklyDeadlines: {}, holidayDeadlines: { holiday: "", workday: "" } };
           saveState();
           render();
           showToast(
@@ -3720,21 +4072,25 @@
 
         const scheduleType =
           editingHabit && editingHabit.habitId === habitId
-            ? editingHabit.scheduleType
+            ? normalizeScheduleType(editingHabit.scheduleType)
             : "all";
 
         let deadline = "";
         const weeklyDeadlines = {};
+        const holidayDeadlines = { holiday: "", workday: "" };
         if (scheduleType === "all") {
           const deadlineInput = editHabitForm.querySelector('input[name="habitDeadline"]');
           deadline = deadlineInput ? deadlineInput.value.trim() : "";
-        } else {
+        } else if (scheduleType === "weekly") {
           WEEKDAYS.forEach((w) => {
             const input = editHabitForm.querySelector(`input[name="weekday_${w.day}"]`);
             if (input && input.value.trim()) {
               weeklyDeadlines[String(w.day)] = input.value.trim();
             }
           });
+        } else {
+          holidayDeadlines.holiday = editHabitForm.querySelector('input[name="holidayTime"]')?.value?.trim() || "";
+          holidayDeadlines.workday = editHabitForm.querySelector('input[name="workdayTime"]')?.value?.trim() || "";
         }
 
         const kid = appState.kids.find((k) => k.id === kidId);
@@ -3742,12 +4098,18 @@
         if (habit) {
           habit.label = label;
           habit.baseStars = Number.isNaN(baseStars) || baseStars < 1 ? 1 : baseStars;
-          const editHasTime = Boolean(deadline || Object.keys(weeklyDeadlines).length > 0);
+          const editHasTime = Boolean(
+            deadline ||
+            Object.keys(weeklyDeadlines).length > 0 ||
+            holidayDeadlines.holiday ||
+            holidayDeadlines.workday
+          );
           const editWantedStack = Boolean(editHabitForm.querySelector('input[name="habitStackable"]')?.checked);
           habit.stackable = !editHasTime && editWantedStack;
           habit.scheduleType = scheduleType;
           habit.deadline = deadline;
           habit.weeklyDeadlines = weeklyDeadlines;
+          habit.holidayDeadlines = holidayDeadlines;
           editingHabit = null;
           saveState();
           render();
