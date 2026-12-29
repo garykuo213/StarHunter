@@ -939,6 +939,7 @@
                 habitLabel: habit.label,
                 completedDate,
                 completedTimeLabel: habit.completedTimeLabel || formatShortDate(completedDate),
+                pendingCount: habit.pendingCount || 1,
                 pendingStars: typeof habit.pendingStars === "number" ? habit.pendingStars : base,
                 pendingNote: habit.pendingNote || `可得 ${base}⭐`
               });
@@ -947,6 +948,7 @@
           habit.status = "todo";
           habit.completedTimeLabel = null;
           habit.completedDate = null;
+          habit.pendingCount = 1;
           habit.pendingStars = null;
           habit.pendingNote = "";
         });
@@ -2971,6 +2973,69 @@
             </form>
           </section>
 
+          <!-- 區塊 4.5：補加星星（可選日期） -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-1">⭐ 補加星星（指定日期）</h2>
+            <p class="text-xs text-slate-500 mb-3">家長若前一天誤按或漏確認，可在此補發星星，並同步計入指定日期的星星曲線與本週排行。</p>
+            ${(() => {
+              const now = new Date();
+              const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+              const defaultDate = getLocalDateKey(yesterday);
+              return `
+                <form id="manual-star-form" class="flex flex-col gap-3">
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
+                      <span>小孩</span>
+                      <select
+                        name="manualKidId"
+                        class="px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
+                      >
+                        ${appState.kids.map((k) => `<option value="${escapeHtml(k.id)}">${escapeHtml(k.name)}</option>`).join("")}
+                      </select>
+                    </label>
+                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
+                      <span>計入日期</span>
+                      <input
+                        type="date"
+                        name="manualDate"
+                        value="${defaultDate}"
+                        required
+                        class="px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
+                      />
+                    </label>
+                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
+                      <span>補加星星數</span>
+                      <input
+                        type="number"
+                        name="manualStars"
+                        min="1"
+                        max="99"
+                        value="1"
+                        required
+                        class="px-3 py-2 text-sm font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
+                      />
+                    </label>
+                  </div>
+                  <div class="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="text"
+                      name="manualTitle"
+                      maxlength="24"
+                      placeholder="原因／項目名稱（選填，預設：補加星星）"
+                      class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
+                    />
+                    <button
+                      type="submit"
+                      class="px-4 py-2 text-sm font-semibold bg-amber-500 text-white rounded-xl active:scale-95 transition shrink-0 cursor-pointer"
+                    >
+                      補加星星
+                    </button>
+                  </div>
+                </form>
+              `;
+            })()}
+          </section>
+
           <!-- 區塊 5：重置資料區（置底防誤觸） -->
           <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <h2 class="text-base font-bold text-slate-900 mb-1">🔄 重置與新的一天</h2>
@@ -3230,6 +3295,7 @@
           habit.status = "todo";
           habit.completedTimeLabel = null;
           habit.completedDate = null;
+          habit.pendingCount = 1;
           habit.pendingStars = null;
           habit.pendingNote = "";
           saveState();
@@ -3740,6 +3806,7 @@
           habit.status = "todo";
           habit.completedTimeLabel = null;
           habit.completedDate = null;
+          habit.pendingCount = 1;
           habit.pendingStars = null;
           habit.pendingNote = "";
           saveState();
@@ -3991,6 +4058,39 @@
 
     appView.addEventListener("submit", (event) => {
       event.preventDefault();
+
+      const manualStarForm = event.target.closest("#manual-star-form");
+      if (manualStarForm) {
+        const kidId = manualStarForm.querySelector('select[name="manualKidId"]')?.value;
+        const dateKey = manualStarForm.querySelector('input[name="manualDate"]')?.value?.trim() || "";
+        const stars = parseInt(manualStarForm.querySelector('input[name="manualStars"]')?.value, 10);
+        const titleInput = manualStarForm.querySelector('input[name="manualTitle"]')?.value?.trim() || "";
+        const kid = appState.kids.find((k) => k.id === kidId);
+        if (!kid || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || Number.isNaN(stars) || stars < 1) {
+          showToast("請確認小孩、日期與星星數是否正確");
+          return;
+        }
+        const safeStars = Math.min(99, stars);
+        const title = titleInput || "補加星星";
+        kid.stars += safeStars;
+        recordStarHistory(kid.id, safeStars, dateKey);
+        recordApprovalHistory({
+          kidId: kid.id,
+          kidName: kid.name,
+          avatar: kid.avatar,
+          type: "habit",
+          title,
+          count: 1,
+          starsDelta: safeStars,
+          timeLabel: `${formatShortDate(dateKey)} 補加`,
+          note: `手動補加（計入 ${formatShortDate(dateKey)}）`
+        });
+        playTone([523.25, 659.25], 0.1);
+        saveState();
+        render();
+        showToast(`✅ 已為 ${kid.name} 補加 +${safeStars}⭐（計入 ${formatShortDate(dateKey)}）`);
+        return;
+      }
 
       const addHabitForm = event.target.closest(".add-habit-form");
       if (addHabitForm) {
