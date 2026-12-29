@@ -3196,6 +3196,30 @@
         return;
       }
 
+      if (action.type === "manual-add-stars") {
+        const kid = appState.kids.find((k) => k.id === action.kidId);
+        if (kid) {
+          kid.stars += action.stars;
+          recordStarHistory(kid.id, action.stars, action.dateKey);
+          recordApprovalHistory({
+            kidId: kid.id,
+            kidName: kid.name,
+            avatar: kid.avatar,
+            type: "habit",
+            title: action.title,
+            count: 1,
+            starsDelta: action.stars,
+            timeLabel: `${formatShortDate(action.dateKey)} 補加`,
+            note: `手動補加（計入 ${formatShortDate(action.dateKey)}）`
+          });
+          playTone([523.25, 659.25], 0.1);
+          saveState();
+          render();
+          showToast(`✅ 已為 ${kid.name} 補加 +${action.stars}⭐（計入 ${formatShortDate(action.dateKey)}）`);
+        }
+        return;
+      }
+
       if (action.type === "delete-reward") {
         const idx = appState.rewards.findIndex((r) => r.id === action.rewardId);
         if (idx !== -1) {
@@ -4072,23 +4096,12 @@
         }
         const safeStars = Math.min(99, stars);
         const title = titleInput || "補加星星";
-        kid.stars += safeStars;
-        recordStarHistory(kid.id, safeStars, dateKey);
-        recordApprovalHistory({
-          kidId: kid.id,
-          kidName: kid.name,
-          avatar: kid.avatar,
-          type: "habit",
-          title,
-          count: 1,
-          starsDelta: safeStars,
-          timeLabel: `${formatShortDate(dateKey)} 補加`,
-          note: `手動補加（計入 ${formatShortDate(dateKey)}）`
-        });
-        playTone([523.25, 659.25], 0.1);
-        saveState();
-        render();
-        showToast(`✅ 已為 ${kid.name} 補加 +${safeStars}⭐（計入 ${formatShortDate(dateKey)}）`);
+        openConfirmModal(
+          { type: "manual-add-stars", kidId: kid.id, dateKey, stars: safeStars, title },
+          "⭐ 確認補加星星",
+          `確定要為「${kid.name}」在 ${formatShortDate(dateKey)} 補加 +${safeStars}⭐（${title}）嗎？`,
+          "確認補加"
+        );
         return;
       }
 
