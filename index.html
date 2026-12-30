@@ -395,18 +395,22 @@
     function saveState() {
       saveLocalOnly();
       if (cloudDb && cloudStatus === "connected") {
+        const cleanPayload = JSON.parse(JSON.stringify(appState));
         cloudDb
           .collection("habitFamilies")
           .doc(deviceConfig.familyCode)
           .set({
-            ...appState,
+            ...cleanPayload,
             updatedAt: Date.now()
           })
           .catch(() => {
             cloudStatus = "error";
             cloudErrorMsg = "雲端寫入失敗，請檢查網路或 Firestore 權限規則";
             updateHeader();
+            showToast("⚠️ 雲端寫入失敗，請檢查網路連線！");
           });
+      } else if (deviceConfig.firebaseConfig) {
+        showToast("⚠️ 尚未連上雲端，變更僅暫存本機，請待右上角顯示「已同步」再操作");
       }
     }
 
@@ -459,7 +463,8 @@
             if (snapshot.exists) {
               const cloudData = snapshot.data();
               appState = normalizeState(cloudData);
-              const rolled = autoRolloverIfNewDay(false);
+              const isFromCache = Boolean(snapshot.metadata && snapshot.metadata.fromCache);
+              const rolled = !isFromCache && autoRolloverIfNewDay(false);
               if (rolled) {
                 saveState();
               } else {
@@ -467,8 +472,9 @@
               }
               render();
             } else if (pushLocalIfEmpty) {
+              const cleanPayload = JSON.parse(JSON.stringify(appState));
               docRef.set({
-                ...appState,
+                ...cleanPayload,
                 updatedAt: Date.now()
               });
             }
@@ -505,7 +511,8 @@
     let currentView = "home";
     let activeKidId = appState.kids[0].id;
     let parentSelectedKidId = appState.kids[0].id;
-    let parentManageTab = "habits"; // "habits" | "rewards"
+    let parentManageTab = "habits"; // "habits" | "rewards" | "history"
+    let parentHistoryFilter = "all"; // "all" | "approved" | "rejected"
     let selectedShopKidId = appState.kids[0].id;
     let editingKidId = null;
     let editingHabit = null; // { kidId, habitId, scheduleType, draftLabel, draftStars }
@@ -989,6 +996,15 @@
       });
     }
 
+    function getHistoryTimestamp(item) {
+      if (item && typeof item.createdAt === "number") return item.createdAt;
+      if (item && typeof item.id === "string") {
+        const m = item.id.match(/^(?:ah|rj)_(\d+)_/);
+        if (m) return parseInt(m[1], 10) || 0;
+      }
+      return 0;
+    }
+
     function recordApprovalHistory(entry) {
       if (!Array.isArray(appState.approvalHistory)) appState.approvalHistory = [];
       const now = new Date();
@@ -996,6 +1012,7 @@
       const timeLabel = `${shortDate} ${formatTime12h(now.getHours(), now.getMinutes())}`;
       appState.approvalHistory.unshift({
         id: `ah_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: Date.now(),
         ...entry,
         timeLabel: entry.timeLabel || timeLabel
       });
@@ -1003,7 +1020,7 @@
       appState.approvalHistory = appState.approvalHistory.filter((item) => {
         const key = `${item.kidId || item.kidName || "_"}__${item.type || "habit"}`;
         counts[key] = (counts[key] || 0) + 1;
-        return counts[key] <= 10;
+        return counts[key] <= 20;
       });
     }
 
@@ -1014,10 +1031,39 @@
       const fallbackLabel = `${shortDate} ${formatTime12h(now.getHours(), now.getMinutes())}`;
       appState.rejectHistory.unshift({
         id: `rj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: Date.now(),
         ...entry,
         timeLabel: entry.timeLabel || fallbackLabel
       });
-      appState.rejectHistory = appState.rejectHistory.slice(0, 10);
+      const counts = {};
+      appState.rejectHistory = appState.rejectHistory.filter((item) => {
+        const key = item.kidId || item.kidName || "_";
+        counts[key] = (counts[key] || 0) + 1;
+        return counts[key] <= 20;
+      });
+    }
+
+    function resolveApprovalCreditDate(item) {
+      if (item && typeof item.creditDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.creditDate)) {
+        return item.creditDate;
+      }
+      const now = new Date();
+      if (item && typeof item.timeLabel === "string") {
+        const m = item.timeLabel.match(/^(\d{1,2})\/(\d{1,2})\b/);
+        if (m) {
+          const month = parseInt(m[1], 10);
+          const day = parseInt(m[2], 10);
+          if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+            let year = now.getFullYear();
+            const candidate = new Date(year, month - 1, day);
+            if (candidate.getTime() - now.getTime() > 86400000 * 7) {
+              year -= 1;
+            }
+            return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+          }
+        }
+      }
+      return getLocalDateKey(now);
     }
 
     function recordStarHistory(kidId, amount, dateOrKey = new Date()) {
@@ -1541,7 +1587,7 @@
                         .map(
                           (item) => `
                             <li class="text-xs bg-emerald-50 text-emerald-900 border border-emerald-200 px-3 py-1 rounded-full">
-                              ${item.timeLabel ? `<span class="font-semibold text-emerald-700">${escapeHtml(item.timeLabel)}</span>・` : ""}${escapeHtml(item.title || "")}${item.count > 1 ? ` ×${item.count}` : ""}${typeof item.starsDelta === "number" ? `（+${item.starsDelta} ⭐）` : ""}
+                              ${item.timeLabel ? `<span class="font-semibold text-emerald-700">${escapeHtml(item.timeLabel)}</span>・` : ""}${escapeHtml(item.title || "")}${item.count > 1 ? ` ×${item.count}` : ""}${typeof item.starsDelta === "number" ? `（${item.starsDelta >= 0 ? `+${item.starsDelta}` : item.starsDelta} ⭐）` : ""}
                             </li>
                           `
                         )
@@ -2333,24 +2379,12 @@
                   habit.status === "approved"
                     ? `<span class="text-xs font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full whitespace-nowrap">✓ 今日已領 +${approvedAwarded}⭐</span>`
                     : "";
-                const revokeBtn =
-                  habit.status === "approved"
-                    ? `<button
-                        type="button"
-                        data-kid-id="${selectedKid.id}"
-                        data-habit-id="${habit.id}"
-                        class="revoke-approved-btn text-xs font-medium text-rose-600 bg-white border border-rose-200 hover:bg-rose-50 px-2 py-1 rounded-lg transition cursor-pointer"
-                      >
-                        刪除星星
-                      </button>`
-                    : "";
-
                 const scheduleRow = scheduleBadge
                   ? `<div class="flex flex-wrap items-center gap-1.5 mt-2">${scheduleBadge}</div>`
                   : "";
                 const approvedRow =
                   habit.status === "approved"
-                    ? `<div class="flex items-center justify-between gap-2 mt-2">${approvedBadge}${revokeBtn}</div>`
+                    ? `<div class="flex items-center gap-2 mt-2">${approvedBadge}</div>`
                     : "";
 
                 return `
@@ -2575,16 +2609,16 @@
             </div>
           </section>
 
-          <!-- 區塊 2：管理習慣與商店獎品（分頁切換） -->
+          <!-- 區塊 2：習慣管理／商店管理／確認管理（分頁切換） -->
           <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-            <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 mb-4">
+            <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 mb-4">
               <button
                 type="button"
                 data-tab="habits"
-                class="parent-manage-tab-btn py-2 px-3 rounded-lg text-sm font-semibold transition cursor-pointer ${
+                class="parent-manage-tab-btn py-2 px-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer ${
                   parentManageTab === "habits"
                     ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
+                    : "text-slate-600"
                 }"
               >
                 📝 習慣管理
@@ -2592,13 +2626,24 @@
               <button
                 type="button"
                 data-tab="rewards"
-                class="parent-manage-tab-btn py-2 px-3 rounded-lg text-sm font-semibold transition cursor-pointer ${
+                class="parent-manage-tab-btn py-2 px-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer ${
                   parentManageTab === "rewards"
                     ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
+                    : "text-slate-600"
                 }"
               >
                 🎁 商店管理
+              </button>
+              <button
+                type="button"
+                data-tab="history"
+                class="parent-manage-tab-btn py-2 px-2 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer ${
+                  parentManageTab === "history"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600"
+                }"
+              >
+                📋 確認管理
               </button>
             </div>
 
@@ -2775,7 +2820,8 @@
             </form>
           
                 `
-                : `
+                : parentManageTab === "rewards"
+                  ? `
             <div class="flex flex-col gap-2 mb-4">
               ${manageRewards}
             </div>
@@ -2819,6 +2865,128 @@
               </div>
             </form>
           
+                `
+                : `
+            <div class="grid grid-cols-3 gap-2 mb-3">${manageKidTabs}</div>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div class="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
+                <button
+                  type="button"
+                  data-filter="all"
+                  class="parent-history-filter-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                    parentHistoryFilter === "all" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                  }"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  data-filter="approved"
+                  class="parent-history-filter-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                    parentHistoryFilter === "approved" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"
+                  }"
+                >
+                  已確認
+                </button>
+                <button
+                  type="button"
+                  data-filter="rejected"
+                  class="parent-history-filter-btn px-2.5 py-1 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                    parentHistoryFilter === "rejected" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600"
+                  }"
+                >
+                  已退回
+                </button>
+              </div>
+              <span class="text-[11px] text-slate-400">顯示 ${escapeHtml(selectedKid.name)} 最近 20 筆</span>
+            </div>
+            ${(() => {
+              const approvedItems = (Array.isArray(appState.approvalHistory) ? appState.approvalHistory : [])
+                .filter((item) => (item.kidId ? item.kidId === selectedKid.id : item.kidName === selectedKid.name))
+                .map((item) => ({ ...item, _status: "approved", _ts: getHistoryTimestamp(item) }));
+              const rejectedItems = (Array.isArray(appState.rejectHistory) ? appState.rejectHistory : [])
+                .filter((item) => (item.kidId ? item.kidId === selectedKid.id : item.kidName === selectedKid.name))
+                .map((item) => ({ ...item, _status: "rejected", _ts: getHistoryTimestamp(item) }));
+              let merged = [...approvedItems, ...rejectedItems];
+              if (parentHistoryFilter === "approved") {
+                merged = approvedItems;
+              } else if (parentHistoryFilter === "rejected") {
+                merged = rejectedItems;
+              }
+              merged.sort((a, b) => b._ts - a._ts);
+              const list = merged.slice(0, 20);
+              if (list.length === 0) {
+                return `<p class="text-xs text-slate-400 text-center py-6">${escapeHtml(selectedKid.name)} 目前沒有符合條件的確認或退回紀錄。</p>`;
+              }
+              return `
+                <ul class="flex flex-col gap-2">
+                  ${list
+                    .map((item) => {
+                      const isApproved = item._status === "approved";
+                      const rawType = item.type || "habit";
+                      const typeLabel =
+                        rawType === "redemption" || rawType === "reward"
+                          ? "兌換"
+                          : rawType === "medal"
+                            ? "獎牌"
+                            : "習慣";
+                      const typeClass =
+                        rawType === "redemption" || rawType === "reward"
+                          ? "bg-amber-100 text-amber-800"
+                          : rawType === "medal"
+                            ? "bg-indigo-100 text-indigo-800"
+                            : "bg-slate-200/80 text-slate-700";
+                      const countText = item.count > 1 ? ` ×${item.count}` : "";
+                      let deltaBadge = "";
+                      if (isApproved && typeof item.starsDelta === "number") {
+                        const sign = item.starsDelta >= 0 ? `+${item.starsDelta}` : `${item.starsDelta}`;
+                        deltaBadge = `<span class="text-[11px] font-semibold ${item.starsDelta >= 0 ? "text-emerald-700" : "text-amber-700"}">${sign}⭐</span>`;
+                      } else if (!isApproved) {
+                        if (rawType === "habit" && typeof item.starsDelta === "number") {
+                          deltaBadge = `<span class="text-[11px] font-semibold text-amber-700">+${item.starsDelta}⭐</span>`;
+                        } else if (rawType === "reward" && typeof item.cost === "number") {
+                          deltaBadge = `<span class="text-[11px] font-semibold text-amber-700">-${item.cost}⭐</span>`;
+                        } else if (rawType === "medal" && typeof item.starValue === "number") {
+                          deltaBadge = `<span class="text-[11px] font-semibold text-amber-700">+${item.starValue}⭐</span>`;
+                        }
+                      }
+                      const canRescue =
+                        !isApproved &&
+                        ((rawType === "habit" && typeof item.starsDelta === "number") ||
+                          (rawType === "reward" && typeof item.cost === "number") ||
+                          (rawType === "medal" && item.medalType && typeof item.starValue === "number"));
+                      const actionBtn = isApproved
+                        ? item.id
+                          ? `<button type="button" data-approval-id="${escapeHtml(item.id)}" class="undo-approval-btn px-2 py-1 text-[11px] font-semibold bg-white text-rose-600 border border-rose-200 rounded-lg active:bg-rose-50 transition cursor-pointer">撤銷</button>`
+                          : ""
+                        : canRescue && item.id
+                          ? `<button type="button" data-reject-id="${escapeHtml(item.id)}" class="rescue-reject-btn px-2 py-1 text-[11px] font-semibold bg-emerald-500 text-white rounded-lg active:bg-emerald-600 transition cursor-pointer">補確認</button>`
+                          : "";
+                      return `
+                        <li class="flex flex-wrap items-center justify-between gap-2 text-xs rounded-xl px-3 py-2.5 border ${
+                          isApproved
+                            ? "bg-emerald-50/60 border-emerald-200 text-slate-900"
+                            : "bg-rose-50/60 border-rose-200 text-slate-900"
+                        }">
+                          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span class="px-1.5 py-0.5 rounded-md font-semibold text-[11px] ${
+                              isApproved ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                            }">${isApproved ? "已確認" : "已退回"}</span>
+                            <span class="px-1.5 py-0.5 rounded-md font-semibold text-[11px] ${typeClass}">${typeLabel}</span>
+                            <span class="font-medium text-slate-800">${escapeHtml(item.title || "")}${countText}</span>
+                            ${deltaBadge}
+                          </div>
+                          <div class="flex items-center gap-2 shrink-0">
+                            <span class="text-[11px] text-slate-500 whitespace-nowrap">${escapeHtml(item.timeLabel || "")}</span>
+                            ${actionBtn}
+                          </div>
+                        </li>
+                      `;
+                    })
+                    .join("")}
+                </ul>
+              `;
+            })()}
                 `
             }
           </section>
@@ -2886,6 +3054,69 @@
                 儲存比例
               </button>
             </form>
+          </section>
+
+          <!-- 區塊 1：補加／扣除星星（指定日期） -->
+          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <h2 class="text-base font-bold text-slate-900 mb-1">⭐ 補加星星（指定日期）</h2>
+            <p class="text-xs text-slate-500 mb-3">輸入正數補加或負數扣除（-99～99），同步調整指定日期的星星曲線與本週排行。</p>
+            ${(() => {
+              const now = new Date();
+              const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+              const defaultDate = getLocalDateKey(yesterday);
+              return `
+                <form id="manual-star-form" class="flex flex-col gap-2.5">
+                  <div class="grid grid-cols-2 gap-2.5">
+                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
+                      <span>小孩</span>
+                      <select
+                        name="manualKidId"
+                        class="px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
+                      >
+                        ${appState.kids.map((k) => `<option value="${escapeHtml(k.id)}">${escapeHtml(k.name)}</option>`).join("")}
+                      </select>
+                    </label>
+                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
+                      <span>星星數（正補／負扣）</span>
+                      <input
+                        type="number"
+                        name="manualStars"
+                        min="-99"
+                        max="99"
+                        value="1"
+                        required
+                        class="px-3 py-2 text-sm font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
+                      />
+                    </label>
+                  </div>
+                  <label class="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                    <span class="shrink-0">計入日期</span>
+                    <input
+                      type="date"
+                      name="manualDate"
+                      value="${defaultDate}"
+                      required
+                      class="text-sm font-medium text-slate-900 bg-transparent focus:outline-none"
+                    />
+                  </label>
+                  <div class="flex gap-2">
+                    <input
+                      type="text"
+                      name="manualTitle"
+                      maxlength="24"
+                      placeholder="原因（選填）"
+                      class="flex-1 min-w-0 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
+                    />
+                    <button
+                      type="submit"
+                      class="px-4 py-2 text-sm font-semibold bg-amber-500 text-white rounded-xl active:scale-95 transition shrink-0 cursor-pointer"
+                    >
+                      確認調整
+                    </button>
+                  </div>
+                </form>
+              `;
+            })()}
           </section>
 
           <!-- 區塊 4：Firebase 雲端同步與家長密碼 -->
@@ -2973,69 +3204,6 @@
             </form>
           </section>
 
-          <!-- 區塊 4.5：補加星星（可選日期） -->
-          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-            <h2 class="text-base font-bold text-slate-900 mb-1">⭐ 補加星星（指定日期）</h2>
-            <p class="text-xs text-slate-500 mb-3">家長若前一天誤按或漏確認，可在此補發星星，並同步計入指定日期的星星曲線與本週排行。</p>
-            ${(() => {
-              const now = new Date();
-              const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-              const defaultDate = getLocalDateKey(yesterday);
-              return `
-                <form id="manual-star-form" class="flex flex-col gap-3">
-                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
-                      <span>小孩</span>
-                      <select
-                        name="manualKidId"
-                        class="px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
-                      >
-                        ${appState.kids.map((k) => `<option value="${escapeHtml(k.id)}">${escapeHtml(k.name)}</option>`).join("")}
-                      </select>
-                    </label>
-                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
-                      <span>計入日期</span>
-                      <input
-                        type="date"
-                        name="manualDate"
-                        value="${defaultDate}"
-                        required
-                        class="px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
-                      />
-                    </label>
-                    <label class="flex flex-col gap-1 text-xs font-medium text-slate-600">
-                      <span>補加星星數</span>
-                      <input
-                        type="number"
-                        name="manualStars"
-                        min="1"
-                        max="99"
-                        value="1"
-                        required
-                        class="px-3 py-2 text-sm font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400"
-                      />
-                    </label>
-                  </div>
-                  <div class="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="text"
-                      name="manualTitle"
-                      maxlength="24"
-                      placeholder="原因／項目名稱（選填，預設：補加星星）"
-                      class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-amber-400 focus:bg-white transition"
-                    />
-                    <button
-                      type="submit"
-                      class="px-4 py-2 text-sm font-semibold bg-amber-500 text-white rounded-xl active:scale-95 transition shrink-0 cursor-pointer"
-                    >
-                      補加星星
-                    </button>
-                  </div>
-                </form>
-              `;
-            })()}
-          </section>
-
           <!-- 區塊 5：重置資料區（置底防誤觸） -->
           <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <h2 class="text-base font-bold text-slate-900 mb-1">🔄 重置與新的一天</h2>
@@ -3058,46 +3226,7 @@
             </div>
           </section>
 
-          <!-- 區塊 6：最近 10 筆退回紀錄 -->
-          <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
-            <h2 class="text-base font-bold text-slate-900 mb-1">↩️ 最近 10 筆退回紀錄</h2>
-            <p class="text-xs text-slate-500 mb-3">家長按下退回的項目紀錄，時間為小孩回報／申請時間。</p>
-            ${(() => {
-              const list = (Array.isArray(appState.rejectHistory) ? appState.rejectHistory : []).slice(0, 10);
-              if (list.length === 0) {
-                return `<p class="text-xs text-slate-400">目前沒有退回紀錄。</p>`;
-              }
-              return `
-                <ul class="flex flex-col gap-2">
-                  ${list
-                    .map((item) => {
-                      const typeLabel =
-                        item.type === "reward" ? "兌換" : item.type === "medal" ? "獎牌" : "習慣";
-                      const badgeClass =
-                        item.type === "reward"
-                          ? "bg-amber-100 text-amber-800"
-                          : item.type === "medal"
-                            ? "bg-indigo-100 text-indigo-800"
-                            : "bg-rose-100 text-rose-800";
-                      const kid = item.kidId ? appState.kids.find((k) => k.id === item.kidId) : null;
-                      const kidName = kid ? kid.name : item.kidName || "";
-                      const countText = item.count > 1 ? ` ×${item.count}` : "";
-                      return `
-                        <li class="flex flex-wrap items-center justify-between gap-2 text-xs bg-rose-50/70 text-rose-950 border border-rose-200 rounded-xl px-3 py-2">
-                          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                            <span class="px-1.5 py-0.5 rounded-md font-semibold text-[11px] ${badgeClass}">${typeLabel}</span>
-                            <span class="font-semibold">${escapeHtml(kidName)}</span>
-                            <span class="text-slate-700">${escapeHtml(item.title || "")}${countText}</span>
-                          </div>
-                          <span class="text-[11px] font-medium text-rose-700 whitespace-nowrap">${escapeHtml(item.timeLabel || "")}</span>
-                        </li>
-                      `;
-                    })
-                    .join("")}
-                </ul>
-              `;
-            })()}
-          </section>
+
         </div>
       `;
 
@@ -3199,8 +3328,15 @@
       if (action.type === "manual-add-stars") {
         const kid = appState.kids.find((k) => k.id === action.kidId);
         if (kid) {
-          kid.stars += action.stars;
-          recordStarHistory(kid.id, action.stars, action.dateKey);
+          const isPositive = action.stars > 0;
+          const absStars = Math.abs(action.stars);
+          if (isPositive) {
+            kid.stars += absStars;
+            recordStarHistory(kid.id, absStars, action.dateKey);
+          } else {
+            kid.stars = Math.max(0, kid.stars - absStars);
+            deductStarHistory(kid.id, absStars, action.dateKey);
+          }
           recordApprovalHistory({
             kidId: kid.id,
             kidName: kid.name,
@@ -3209,13 +3345,199 @@
             title: action.title,
             count: 1,
             starsDelta: action.stars,
-            timeLabel: `${formatShortDate(action.dateKey)} 補加`,
-            note: `手動補加（計入 ${formatShortDate(action.dateKey)}）`
+            creditDate: action.dateKey,
+            timeLabel: `${formatShortDate(action.dateKey)} ${isPositive ? "補加" : "扣除"}`,
+            note: `手動${isPositive ? "補加" : "扣除"}（計入 ${formatShortDate(action.dateKey)}）`
           });
+          playTone(isPositive ? [523.25, 659.25] : [392.0, 329.63], 0.1);
+          saveState();
+          render();
+          showToast(`✅ 已為 ${kid.name} ${isPositive ? `補加 +${absStars}` : `扣除 -${absStars}`}⭐（計入 ${formatShortDate(action.dateKey)}）`);
+        }
+        return;
+      }
+
+      if (action.type === "undo-approval") {
+        if (!Array.isArray(appState.approvalHistory)) return;
+        const idx = appState.approvalHistory.findIndex((a) => a.id === action.approvalId);
+        if (idx === -1) return;
+        const item = appState.approvalHistory[idx];
+        const kid = appState.kids.find((k) => (item.kidId ? k.id === item.kidId : k.name === item.kidName));
+        const delta = typeof item.starsDelta === "number" ? item.starsDelta : 0;
+        const rawType = item.type || "habit";
+        let toastMsg = `↩️ 已撤銷「${item.title || "紀錄"}」`;
+        if (kid) {
+          if (rawType === "redemption") {
+            const refund = Math.abs(delta);
+            kid.stars += refund;
+            if (Array.isArray(appState.redemptions)) {
+              const rIdx = appState.redemptions.findIndex(
+                (r) => (r.kidId ? r.kidId === kid.id : r.kidName === kid.name) && r.dateLabel === item.timeLabel && r.cost === refund
+              );
+              if (rIdx !== -1) appState.redemptions.splice(rIdx, 1);
+            }
+            toastMsg = `↩️ 已撤銷「${item.title || "兌換"}」，退還 ${kid.name} +${refund}⭐`;
+          } else if (rawType === "medal") {
+            const isGold = item.medalType === "gold" || (typeof item.title === "string" && item.title.includes("金牌"));
+            kid.stars = Math.max(0, kid.stars - Math.abs(delta));
+            if (isGold) kid.goldMedals = (kid.goldMedals || 0) + 1;
+            else kid.silverMedals = (kid.silverMedals || 0) + 1;
+            if (Array.isArray(appState.redemptions)) {
+              const rIdx = appState.redemptions.findIndex(
+                (r) => (r.kidId ? r.kidId === kid.id : r.kidName === kid.name) && r.dateLabel === item.timeLabel && r.cost === 0
+              );
+              if (rIdx !== -1) appState.redemptions.splice(rIdx, 1);
+            }
+            toastMsg = `↩️ 已撤銷獎牌換星，歸還 ${kid.name} 1 面${isGold ? "🥇金牌" : "🥈銀牌"}並扣回 ${Math.abs(delta)}⭐`;
+          } else {
+            const creditDate = resolveApprovalCreditDate(item);
+            const todayKey = getLocalDateKey(new Date());
+            if (delta > 0) {
+              kid.stars = Math.max(0, kid.stars - delta);
+              deductStarHistory(kid.id, delta, creditDate);
+            } else if (delta < 0) {
+              const abs = Math.abs(delta);
+              kid.stars += abs;
+              recordStarHistory(kid.id, abs, creditDate);
+            }
+            if (creditDate === todayKey && item.habitId) {
+              const habit = kid.habits.find((h) => h.id === item.habitId);
+              if (habit && habit.status === "approved" && (!habit.completedDate || habit.completedDate === todayKey)) {
+                habit.status = "todo";
+                habit.completedTimeLabel = null;
+                habit.completedDate = null;
+                habit.pendingCount = 1;
+                habit.pendingStars = null;
+                habit.pendingNote = "";
+              }
+            }
+            toastMsg = `↩️ 已撤銷「${item.title || "習慣"}」紀錄（已調整 ${formatShortDate(creditDate)} 星星）`;
+          }
+        }
+        appState.approvalHistory.splice(idx, 1);
+        playTone([392.0, 329.63], 0.1);
+        saveState();
+        render();
+        showToast(toastMsg);
+        return;
+      }
+
+      if (action.type === "rescue-reject") {
+        if (!Array.isArray(appState.rejectHistory)) return;
+        const idx = appState.rejectHistory.findIndex((r) => r.id === action.rejectId);
+        if (idx === -1) return;
+        const item = appState.rejectHistory[idx];
+        const kid = appState.kids.find((k) => (item.kidId ? k.id === item.kidId : k.name === item.kidName));
+        if (!kid) {
+          showToast("找不到對應的小孩資料");
+          return;
+        }
+        if (item.type === "habit" && typeof item.starsDelta === "number") {
+          const creditDate = resolveApprovalCreditDate(item);
+          const todayKey = getLocalDateKey(new Date());
+          kid.stars += item.starsDelta;
+          recordStarHistory(kid.id, item.starsDelta, creditDate);
+          if (creditDate === todayKey && item.habitId) {
+            const habit = kid.habits.find((h) => h.id === item.habitId);
+            if (habit && habit.status === "todo") {
+              habit.status = "approved";
+              habit.completedDate = creditDate;
+              habit.completedTimeLabel = item.timeLabel || null;
+              habit.pendingCount = item.count || 1;
+              habit.pendingStars = item.starsDelta;
+              habit.pendingNote = `補確認 (+${item.starsDelta}⭐)`;
+            }
+          }
+          recordApprovalHistory({
+            kidId: kid.id,
+            kidName: kid.name,
+            avatar: kid.avatar,
+            type: "habit",
+            habitId: item.habitId || null,
+            title: item.title,
+            count: item.count || 1,
+            starsDelta: item.starsDelta,
+            creditDate,
+            timeLabel: item.timeLabel || undefined,
+            note: `退回救回補確認（計入 ${formatShortDate(creditDate)}）`
+          });
+          appState.rejectHistory.splice(idx, 1);
           playTone([523.25, 659.25], 0.1);
           saveState();
           render();
-          showToast(`✅ 已為 ${kid.name} 補加 +${action.stars}⭐（計入 ${formatShortDate(action.dateKey)}）`);
+          showToast(`✅ 已補確認 ${kid.name}「${item.title}」(+${item.starsDelta}⭐，計入 ${formatShortDate(creditDate)})`);
+          return;
+        }
+        if (item.type === "reward" && typeof item.cost === "number") {
+          if (kid.stars < item.cost) {
+            showToast(`${kid.name} 星星不足，無法補確認兌換！`);
+            return;
+          }
+          kid.stars -= item.cost;
+          const dateLabel = item.timeLabel || formatShortDate(getLocalDateKey(new Date()));
+          recordRedemption({
+            kidId: kid.id,
+            dateLabel,
+            kidName: kid.name,
+            avatar: kid.avatar,
+            rewardTitle: item.title,
+            count: item.count || 1,
+            cost: item.cost
+          });
+          recordApprovalHistory({
+            kidId: kid.id,
+            kidName: kid.name,
+            avatar: kid.avatar,
+            type: "redemption",
+            title: `${item.title}${(item.count || 1) > 1 ? ` ×${item.count}` : ""}`,
+            starsDelta: -item.cost,
+            timeLabel: dateLabel,
+            note: "商店兌換（補確認）"
+          });
+          appState.rejectHistory.splice(idx, 1);
+          playTone([587.33, 783.99, 987.77], 0.14);
+          saveState();
+          render();
+          showToast(`🎁 已補確認 ${kid.name} 兌換「${item.title}」(-${item.cost}⭐)`);
+          return;
+        }
+        if (item.type === "medal" && item.medalType && typeof item.starValue === "number") {
+          const isGold = item.medalType === "gold";
+          const have = isGold ? kid.goldMedals || 0 : kid.silverMedals || 0;
+          if (have < 1) {
+            showToast(`${kid.name} ${isGold ? "金牌" : "銀牌"}不足，無法補確認！`);
+            return;
+          }
+          if (isGold) kid.goldMedals = have - 1;
+          else kid.silverMedals = have - 1;
+          kid.stars += item.starValue;
+          const dateLabel = item.timeLabel || formatShortDate(getLocalDateKey(new Date()));
+          recordRedemption({
+            kidId: kid.id,
+            kidName: kid.name,
+            avatar: kid.avatar,
+            rewardTitle: `${isGold ? "🥇金牌" : "🥈銀牌"}兌換 +${item.starValue}⭐`,
+            count: 1,
+            cost: 0,
+            dateLabel
+          });
+          recordApprovalHistory({
+            kidId: kid.id,
+            kidName: kid.name,
+            avatar: kid.avatar,
+            type: "medal",
+            medalType: item.medalType,
+            title: `${isGold ? "🥇金牌" : "🥈銀牌"}兌換星星`,
+            starsDelta: item.starValue,
+            timeLabel: dateLabel,
+            note: "獎牌換星（補確認）"
+          });
+          appState.rejectHistory.splice(idx, 1);
+          playTone([587.33, 783.99, 987.77], 0.14);
+          saveState();
+          render();
+          showToast(`🎉 已補確認 ${kid.name} 用${isGold ? "金牌" : "銀牌"}換得 +${item.starValue}⭐`);
+          return;
         }
         return;
       }
@@ -3306,29 +3628,6 @@
         return;
       }
 
-      if (action.type === "revoke-stars") {
-        const kid = appState.kids.find((k) => k.id === action.kidId);
-        const habit = kid?.habits.find((h) => h.id === action.habitId);
-        if (kid && habit && habit.status === "approved") {
-          const base = typeof habit.baseStars === "number" ? habit.baseStars : 1;
-          const awarded = typeof habit.pendingStars === "number" ? habit.pendingStars : base;
-          const targetDate = habit.completedDate || getLocalDateKey(new Date());
-          kid.stars = Math.max(0, kid.stars - awarded);
-          deductStarHistory(kid.id, awarded, targetDate);
-
-          habit.status = "todo";
-          habit.completedTimeLabel = null;
-          habit.completedDate = null;
-          habit.pendingCount = 1;
-          habit.pendingStars = null;
-          habit.pendingNote = "";
-          saveState();
-          render();
-          showToast(`🗑️ 已刪除 ${kid.name}「${habit.label}」的 ${awarded}⭐`);
-        }
-        return;
-      }
-
       deviceConfig.deviceMode = "parent";
       saveDeviceConfig();
       currentView = "parent";
@@ -3387,23 +3686,6 @@
         const next = Math.max(1, Math.min(99, (rewardDraftCounts[rewardId] || 1) + parseInt(delta, 10)));
         rewardDraftCounts[rewardId] = next;
         render();
-        return;
-      }
-
-      const revokeBtn = event.target.closest(".revoke-approved-btn");
-      if (revokeBtn) {
-        const { kidId, habitId } = revokeBtn.dataset;
-        const kid = appState.kids.find((k) => k.id === kidId);
-        const habit = kid?.habits.find((h) => h.id === habitId);
-        if (kid && habit && habit.status === "approved") {
-          const base = typeof habit.baseStars === "number" ? habit.baseStars : 1;
-          const awarded = typeof habit.pendingStars === "number" ? habit.pendingStars : base;
-          openPinModal(
-            { type: "revoke-stars", kidId, habitId },
-            "🗑️ 刪除已確認的星星",
-            `請輸入家長密碼以刪除 ${kid.name}「${habit.label}」的 ${awarded}⭐（將恢復為未完成）`
-          );
-        }
         return;
       }
 
@@ -3562,6 +3844,7 @@
             kidName: kid.name,
             avatar: kid.avatar,
             type: "medal",
+            medalType: req.medalType,
             title: `${isGold ? "🥇金牌" : "🥈銀牌"}兌換星星`,
             starsDelta: req.starValue,
             timeLabel: appliedTimeLabel,
@@ -3587,6 +3870,8 @@
             kidId: req.kidId,
             kidName: req.kidName,
             type: "medal",
+            medalType: req.medalType,
+            starValue: req.starValue,
             title: req.medalType === "gold" ? "金牌換星星" : "銀牌換星星",
             count: 1,
             timeLabel: req.requestedTimeLabel || undefined
@@ -3657,6 +3942,7 @@
             type: "reward",
             title: req.rewardTitle,
             count: req.count || 1,
+            cost: req.cost,
             timeLabel: req.requestedTimeLabel || undefined
           });
           appState.pendingRedemptions.splice(idx, 1);
@@ -3731,9 +4017,11 @@
                 kidName: kid.name,
                 avatar: kid.avatar,
                 type: "habit",
+                habitId: item.habitId || null,
                 title: item.habitLabel,
                 count: item.pendingCount || 1,
                 starsDelta: awarded,
+                creditDate,
                 timeLabel: item.completedTimeLabel || formatShortDate(creditDate),
                 note: `跨日補確認（計入 ${formatShortDate(creditDate)}）`
               });
@@ -3769,9 +4057,11 @@
             kidName: kid.name,
             avatar: kid.avatar,
             type: "habit",
+            habitId: habit.id,
             title: habit.label,
             count: habit.pendingCount || 1,
             starsDelta: awarded,
+            creditDate,
             timeLabel: habit.completedTimeLabel || undefined,
             note: habit.pendingNote || `獲得 +${awarded}⭐`
           });
@@ -3803,8 +4093,11 @@
               kidId: item.kidId,
               kidName: item.kidName,
               type: "habit",
+              habitId: item.habitId || null,
               title: item.habitLabel,
               count: item.pendingCount || 1,
+              starsDelta: typeof item.pendingStars === "number" ? item.pendingStars : 1,
+              creditDate: item.completedDate || getLocalDateKey(new Date()),
               timeLabel: item.completedTimeLabel || formatShortDate(item.completedDate)
             });
             appState.carryoverPending.splice(idx, 1);
@@ -3819,12 +4112,21 @@
         const kid = appState.kids.find((k) => k.id === kidId);
         const habit = kid?.habits.find((h) => h.id === habitId);
         if (kid && habit && habit.status === "pending") {
+          const rejectedStars =
+            typeof habit.pendingStars === "number"
+              ? habit.pendingStars
+              : typeof habit.baseStars === "number"
+                ? habit.baseStars
+                : 1;
           recordRejectHistory({
             kidId: kid.id,
             kidName: kid.name,
             type: "habit",
+            habitId: habit.id,
             title: habit.label,
             count: habit.pendingCount || 1,
+            starsDelta: rejectedStars,
+            creditDate: habit.completedDate || getLocalDateKey(new Date()),
             timeLabel: habit.completedTimeLabel || undefined
           });
           habit.status = "todo";
@@ -4014,7 +4316,8 @@
 
       const manageTabBtn = event.target.closest(".parent-manage-tab-btn");
       if (manageTabBtn) {
-        parentManageTab = manageTabBtn.dataset.tab === "rewards" ? "rewards" : "habits";
+        const nextTab = manageTabBtn.dataset.tab;
+        parentManageTab = ["habits", "rewards", "history"].includes(nextTab) ? nextTab : "habits";
         editingKidId = null;
         editingHabit = null;
         editingRewardId = null;
@@ -4023,9 +4326,77 @@
         return;
       }
 
+      const historyFilterBtn = event.target.closest(".parent-history-filter-btn");
+      if (historyFilterBtn) {
+        const nextFilter = historyFilterBtn.dataset.filter;
+        parentHistoryFilter = ["all", "approved", "rejected"].includes(nextFilter) ? nextFilter : "all";
+        render();
+        return;
+      }
+
       if (event.target.closest("#disconnect-cloud-btn")) {
         disconnectCloud();
         showToast("已中斷雲端連線，改回本機模式。");
+        return;
+      }
+
+      const undoApprovalBtn = event.target.closest(".undo-approval-btn");
+      if (undoApprovalBtn) {
+        if (deviceConfig.deviceMode === "kid") return;
+        const approvalId = undoApprovalBtn.dataset.approvalId;
+        const item = (Array.isArray(appState.approvalHistory) ? appState.approvalHistory : []).find((a) => a.id === approvalId);
+        if (item) {
+          const rawType = item.type || "habit";
+          const delta = typeof item.starsDelta === "number" ? item.starsDelta : 0;
+          let effectText = "移除此筆紀錄";
+          if (rawType === "redemption") {
+            effectText = `退還 ${Math.abs(delta)}⭐ 並移除對應兌換紀錄`;
+          } else if (rawType === "medal") {
+            const isGold = item.medalType === "gold" || (typeof item.title === "string" && item.title.includes("金牌"));
+            effectText = `歸還 1 面${isGold ? "🥇金牌" : "🥈銀牌"}並扣回 ${Math.abs(delta)}⭐`;
+          } else {
+            const creditDate = resolveApprovalCreditDate(item);
+            effectText =
+              delta > 0
+                ? `扣除 ${delta}⭐（並從 ${formatShortDate(creditDate)} 星星曲線扣回）`
+                : delta < 0
+                  ? `加回 ${Math.abs(delta)}⭐（並補回 ${formatShortDate(creditDate)} 星星曲線）`
+                  : `移除此筆紀錄`;
+          }
+          openConfirmModal(
+            { type: "undo-approval", approvalId: item.id },
+            "↩️ 確認撤銷紀錄",
+            `確定要撤銷「${item.kidName || ""}」的「${item.title || ""}」紀錄嗎？這將${effectText}。`,
+            "確認撤銷"
+          );
+        }
+        return;
+      }
+
+      const rescueRejectBtn = event.target.closest(".rescue-reject-btn");
+      if (rescueRejectBtn) {
+        if (deviceConfig.deviceMode === "kid") return;
+        const rejectId = rescueRejectBtn.dataset.rejectId;
+        const item = (Array.isArray(appState.rejectHistory) ? appState.rejectHistory : []).find((r) => r.id === rejectId);
+        if (item) {
+          const kid = item.kidId ? appState.kids.find((k) => k.id === item.kidId) : null;
+          const kidName = kid ? kid.name : item.kidName || "";
+          let desc = `確定要補確認「${kidName}」的「${item.title || ""}」嗎？`;
+          if (item.type === "habit" && typeof item.starsDelta === "number") {
+            const creditDate = resolveApprovalCreditDate(item);
+            desc = `確定要補確認「${kidName}」的「${item.title || ""}」（+${item.starsDelta}⭐，計入 ${formatShortDate(creditDate)}）嗎？`;
+          } else if (item.type === "reward" && typeof item.cost === "number") {
+            desc = `確定要補確認「${kidName}」兌換「${item.title || ""}」（-${item.cost}⭐）嗎？`;
+          } else if (item.type === "medal" && typeof item.starValue === "number") {
+            desc = `確定要補確認「${kidName}」的「${item.title || ""}」（+${item.starValue}⭐）嗎？`;
+          }
+          openConfirmModal(
+            { type: "rescue-reject", rejectId: item.id },
+            "✅ 確認補確認項目",
+            desc,
+            "確認補確認"
+          );
+        }
         return;
       }
 
@@ -4090,17 +4461,19 @@
         const stars = parseInt(manualStarForm.querySelector('input[name="manualStars"]')?.value, 10);
         const titleInput = manualStarForm.querySelector('input[name="manualTitle"]')?.value?.trim() || "";
         const kid = appState.kids.find((k) => k.id === kidId);
-        if (!kid || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || Number.isNaN(stars) || stars < 1) {
-          showToast("請確認小孩、日期與星星數是否正確");
+        if (!kid || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || Number.isNaN(stars) || stars === 0) {
+          showToast("請確認小孩、日期與星星數（不可為 0）是否正確");
           return;
         }
-        const safeStars = Math.min(99, stars);
-        const title = titleInput || "補加星星";
+        const safeStars = Math.max(-99, Math.min(99, stars));
+        const isPositive = safeStars > 0;
+        const deltaText = isPositive ? `+${safeStars}` : `${safeStars}`;
+        const title = titleInput || (isPositive ? "補加星星" : "扣除星星");
         openConfirmModal(
           { type: "manual-add-stars", kidId: kid.id, dateKey, stars: safeStars, title },
-          "⭐ 確認補加星星",
-          `確定要為「${kid.name}」在 ${formatShortDate(dateKey)} 補加 +${safeStars}⭐（${title}）嗎？`,
-          "確認補加"
+          isPositive ? "⭐ 確認補加星星" : "⭐ 確認扣除星星",
+          `確定要為「${kid.name}」在 ${formatShortDate(dateKey)} ${isPositive ? "補加" : "扣除"} ${deltaText}⭐（${title}）嗎？`,
+          isPositive ? "確認補加" : "確認扣除"
         );
         return;
       }
@@ -4343,11 +4716,38 @@
       }
     }
 
-    // 跨過半夜 12 點時自動重置今日狀態（並保留前一天尚未確認的通知）
-    autoRolloverIfNewDay(true);
+    // 純本機模式才於啟動時立刻跨日重置；雲端模式等伺服器最新資料回來再判斷，避免舊資料覆蓋雲端
+    if (!deviceConfig.firebaseConfig) {
+      autoRolloverIfNewDay(true);
+    }
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && autoRolloverIfNewDay(true)) {
+      if (document.visibilityState !== "visible") return;
+      if (deviceConfig.firebaseConfig) {
+        if (cloudDb && cloudStatus === "connected") {
+          cloudDb
+            .collection("habitFamilies")
+            .doc(deviceConfig.familyCode)
+            .get({ source: "server" })
+            .then((snap) => {
+              if (snap.exists) {
+                appState = normalizeState(snap.data());
+                const rolled = autoRolloverIfNewDay(false);
+                if (rolled) {
+                  saveState();
+                } else {
+                  saveLocalOnly();
+                }
+                render();
+              }
+            })
+            .catch(() => {
+              // 離線或暫時無網路時不主動覆蓋雲端，待恢復連線由 onSnapshot 同步
+            });
+        } else {
+          connectToCloud(deviceConfig.firebaseConfig, false);
+        }
+      } else if (autoRolloverIfNewDay(true)) {
         render();
       }
     });
